@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -42,27 +43,28 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         SelfEnable.tryEnable(this);
 
+        // TVs de 1080p e 720p têm ~960x540 dp. Margens de 5% (48x27 dp) por
+        // causa do overscan; o conteúdo cabe nos 486 dp restantes.
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
-        root.setBackgroundColor(0xFF0B2530);
-        root.setPadding(dp(56), dp(40), dp(56), dp(40));
+        root.setPadding(dp(48), dp(27), dp(48), dp(27));
 
         // Coluna esquerda: título, status, botões
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1.15f));
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f));
         root.addView(left);
 
-        TextView title = text("TV Bridge", 40, 0xFFFFFFFF, true);
+        TextView title = text("TV Bridge", 32, 0xFFFFFFFF, true);
         left.addView(title);
-        TextView sub = text("Control this TV remotely with your AI assistant.", 17, 0xFFB9D2DB, false);
-        sub.setPadding(0, dp(6), 0, dp(22));
+        TextView sub = text("Control this TV remotely with your AI assistant.", 16, 0xFFB9D2DB, false);
+        sub.setPadding(0, dp(2), 0, dp(8));
         left.addView(sub);
 
         statusView = text("", 18, 0xFFFFFFFF, false);
-        statusView.setLineSpacing(0, 1.35f);
-        statusView.setPadding(0, 0, 0, dp(26));
+        statusView.setLineSpacing(0, 1.1f);
+        statusView.setPadding(0, 0, 0, dp(10));
         left.addView(statusView);
 
         pilotToggleButton = button("Turn off remote control", v -> {
@@ -85,8 +87,7 @@ public class MainActivity extends Activity {
                 Updater.checkAndInstall(this, msg -> runOnUiThread(() ->
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()))));
 
-        TextView version = text("Version 1.3", 13, 0xFF7FA3B0, false);
-        version.setPadding(0, dp(18), 0, 0);
+        TextView version = text("Version " + CommandExecutor.VERSION, 14, 0xFF7FA3B0, false);
         left.addView(version);
 
         // Coluna direita: cartão do QR
@@ -94,8 +95,8 @@ public class MainActivity extends Activity {
         right.setOrientation(LinearLayout.VERTICAL);
         right.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 0.85f);
-        rp.setMargins(dp(48), 0, 0, 0);
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f);
+        rp.setMargins(dp(32), 0, 0, 0);
         right.setLayoutParams(rp);
         root.addView(right);
 
@@ -103,32 +104,44 @@ public class MainActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setBackground(rounded(0xFFFFFFFF, dp(16)));
-        card.setPadding(dp(24), dp(24), dp(24), dp(20));
-        right.addView(card);
+        card.setPadding(dp(14), dp(14), dp(14), dp(12));
+        // Largura fixa: sem isso o texto de ajuda alarga o cartão.
+        int qrSize = dp(220);
+        right.addView(card, new LinearLayout.LayoutParams(
+                qrSize + dp(28), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         qrView = new ImageView(this);
-        int qrSize = dp(250);
         qrView.setLayoutParams(new LinearLayout.LayoutParams(qrSize, qrSize));
         qrView.setContentDescription("QR code of the pairing URL");
         card.addView(qrView);
 
         TextView hint = text("Scan and give the link to your assistant", 15, 0xFF33565F, true);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, dp(14), 0, 0);
+        hint.setPadding(0, dp(8), 0, 0);
         card.addView(hint);
 
         pilotUrlView = text("", 12, 0xFF9FC0CC, false);
         pilotUrlView.setTypeface(Typeface.MONOSPACE);
         pilotUrlView.setGravity(Gravity.CENTER);
-        pilotUrlView.setPadding(0, dp(18), 0, 0);
+        pilotUrlView.setPadding(0, dp(10), 0, 0);
         right.addView(pilotUrlView);
 
         pilotStatusView = text("", 14, 0xFFB9D2DB, false);
         pilotStatusView.setGravity(Gravity.CENTER);
-        pilotStatusView.setPadding(0, dp(8), 0, 0);
+        pilotStatusView.setPadding(0, dp(6), 0, 0);
         right.addView(pilotStatusView);
 
-        setContentView(root);
+        // Rede de segurança (ex.: fonte do sistema maior): rola com o D-pad.
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(0xFF0B2530);
+        scroll.setFillViewport(true);
+        scroll.setDefaultFocusHighlightEnabled(false);
+        // O fading edge faz o item focado parar antes da área de overscan.
+        scroll.setVerticalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(dp(32));
+        scroll.addView(root, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(scroll);
         pilotToggleButton.requestFocus();
     }
 
@@ -148,14 +161,14 @@ public class MainActivity extends Activity {
     private void refreshStatus() {
         boolean a11y = TvAccessibilityService.instance != null;
         boolean notif = MediaListener.instance != null;
-        statusView.setText((a11y ? "●  Accessibility on" : "○  Accessibility DESLIGADA")
-                + "\n" + (notif ? "●  Notification access ligado"
-                                : "○  Notification access desligado"));
+        statusView.setText((a11y ? "●  Accessibility on" : "○  Accessibility off")
+                + "\n" + (notif ? "●  Notification access on"
+                                : "○  Notification access off"));
         statusView.setTextColor(a11y ? 0xFFBFE8C8 : 0xFFFFD166);
         RemotePilot p = RemotePilot.get(this);
         pilotUrlView.setText(p.pilotUrl());
         String last = p.lastCommand();
-        pilotStatusView.setText("Remote control " + (p.isEnabled() ? "on" : "deson")
+        pilotStatusView.setText("Remote control " + (p.isEnabled() ? "on" : "off")
                 + " · " + p.status()
                 + (last.isEmpty() ? "" : "\nLast command: " + last));
         pilotToggleButton.setText(p.isEnabled() ? "Turn off remote control" : "Turn on remote control");
@@ -204,9 +217,13 @@ public class MainActivity extends Activity {
         bg.addState(new int[]{android.R.attr.state_focused}, focused);
         bg.addState(new int[]{}, rounded(0xFF14404E, dp(12)));
         b.setBackground(bg);
+        // Altura mínima em vez de fixa: fonte grande não corta o texto.
+        b.setMinHeight(dp(48));
+        b.setMinimumHeight(dp(48));
+        b.setPadding(dp(12), dp(4), dp(12), dp(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                Math.min(dp(420), ViewGroup.LayoutParams.MATCH_PARENT), dp(56));
-        lp.setMargins(0, 0, 0, dp(14));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dp(8));
         b.setLayoutParams(lp);
         b.setOnClickListener(listener);
         return b;

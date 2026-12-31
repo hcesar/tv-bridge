@@ -27,7 +27,7 @@ import java.security.SecureRandom;
  * O loop vive numa thread do processo do app. Quem mantém o processo
  * vivo com o streaming em primeiro plano é o serviço de acessibilidade
  * vinculado; sem foreground service (limite documentado: se o sistema
- * matar o processo ou a acessibilidade for deson, o poll para e
+ * matar o processo ou a acessibilidade for desligada, o poll para e
  * religa quando o app/serviço voltar).
  */
 public final class RemotePilot {

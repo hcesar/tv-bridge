@@ -112,22 +112,22 @@ public class TvAccessibilityService extends AccessibilityService {
     public void capture(String reason) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         StringBuilder sb = new StringBuilder();
-        sb.append("TV Bridge 1.3 — leitura de tela (").append(reason).append(")\n");
-        sb.append("Quando: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append("\n");
+        sb.append("TV Bridge " + CommandExecutor.VERSION + " — screen reading (").append(reason).append(")\n");
+        sb.append("When: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append("\n");
         if (root == null) {
-            sb.append("Sem janela ativa (rootInActiveWindow nulo).\n");
+            sb.append("No active window (rootInActiveWindow is null).\n");
         } else {
-            sb.append("Pacote: ").append(root.getPackageName()).append("\n");
-            sb.append("Janela: ").append(root.getWindowId()).append("\n\n");
+            sb.append("Package: ").append(root.getPackageName()).append("\n");
+            sb.append("Window: ").append(root.getWindowId()).append("\n\n");
             nodeCount = 0;
             dumpNode(root, 0, sb);
-            sb.append("\nTotal de nós: ").append(nodeCount).append("\n");
+            sb.append("\nTotal nodes: ").append(nodeCount).append("\n");
         }
         String report = sb.toString();
         Store.lastReport = report;
         String saved = saveText(report);
-        Store.lastAction = "leitura salva em " + saved;
-        toast("TV Bridge: tela lida (" + nodeCount + " nós). Volte ao app para ver.");
+        Store.lastAction = "screen reading saved to " + saved;
+        toast("TV Bridge: screen read (" + nodeCount + " nodes). Go back to the app to see it.");
         takeShot();
     }
 
@@ -146,12 +146,12 @@ public class TvAccessibilityService extends AccessibilityService {
         String viewId = node.getViewIdResourceName();
         if (viewId != null) sb.append(" #").append(viewId);
         List<String> flags = new ArrayList<>();
-        if (node.isClickable()) flags.add("clicável");
-        if (node.isFocusable()) flags.add("focável");
+        if (node.isClickable()) flags.add("clickable");
+        if (node.isFocusable()) flags.add("focusable");
         if (node.isFocused()) flags.add("FOCADO");
         if (node.isSelected()) flags.add("selecionado");
-        if (node.isScrollable()) flags.add("rolável");
-        if (node.isCheckable()) flags.add(node.isChecked() ? "marcado" : "desmarcado");
+        if (node.isScrollable()) flags.add("scrollable");
+        if (node.isCheckable()) flags.add(node.isChecked() ? "checked" : "unchecked");
         if (!node.isEnabled()) flags.add("desabilitado");
         if (!flags.isEmpty()) sb.append(" {").append(String.join(", ", flags)).append("}");
         Rect b = new Rect();
@@ -176,22 +176,22 @@ public class TvAccessibilityService extends AccessibilityService {
                             buffer.close();
                             if (bmp != null) {
                                 String saved = savePng(bmp);
-                                Store.lastAction += " | screenshot em " + saved;
+                                Store.lastAction += " | screenshot saved to " + saved;
                             } else {
-                                Store.lastAction += " | screenshot vazio";
+                                Store.lastAction += " | empty screenshot";
                             }
                         } catch (Exception ex) {
-                            Store.lastAction += " | screenshot falhou: " + ex.getMessage();
+                            Store.lastAction += " | screenshot failed: " + ex.getMessage();
                         }
                     }
 
                     @Override
                     public void onFailure(int errorCode) {
-                        Store.lastAction += " | screenshot recusado, código " + errorCode;
+                        Store.lastAction += " | screenshot refused, code " + errorCode;
                     }
                 });
             } catch (Exception ex) {
-                Store.lastAction += " | screenshot exceção: " + ex.getMessage();
+                Store.lastAction += " | screenshot exception: " + ex.getMessage();
             }
         }, 350);
     }
@@ -201,15 +201,15 @@ public class TvAccessibilityService extends AccessibilityService {
     public void clickText(String needle) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) {
-            Store.lastAction = "clique: sem janela ativa";
-            toast("TV Bridge: sem janela ativa");
+            Store.lastAction = "click: no active window";
+            toast("TV Bridge: no active window");
             return;
         }
         AccessibilityNodeInfo found = findByText(root, needle.toLowerCase(Locale.ROOT));
         if (found == null) {
-            Store.lastAction = "clique: não achei \"" + needle + "\" em " + root.getPackageName();
-            toast("TV Bridge: não achei \"" + needle + "\"");
-            capture("clique falhou");
+            Store.lastAction = "click: could not find \"" + needle + "\" in " + root.getPackageName();
+            toast("TV Bridge: could not find \"" + needle + "\"");
+            capture("click failed");
             return;
         }
         String label = labelOf(found);
@@ -225,11 +225,11 @@ public class TvAccessibilityService extends AccessibilityService {
             Rect b = new Rect();
             found.getBoundsInScreen(b);
             ok = tapAt(b.centerX(), b.centerY());
-            how = "gesto em (" + b.centerX() + "," + b.centerY() + ")";
+            how = "gesture at (" + b.centerX() + "," + b.centerY() + ")";
         }
-        Store.lastAction = "clique \"" + needle + "\" -> " + label + " via " + how + " = " + ok;
+        Store.lastAction = "click \"" + needle + "\" -> " + label + " via " + how + " = " + ok;
         toast("TV Bridge: " + Store.lastAction);
-        handler.postDelayed(() -> capture("depois do clique"), 2500);
+        handler.postDelayed(() -> capture("after click"), 2500);
     }
 
     private AccessibilityNodeInfo findByText(AccessibilityNodeInfo node, String needleLower) {
@@ -313,15 +313,15 @@ public class TvAccessibilityService extends AccessibilityService {
         autoDeadline = SystemClock.uptimeMillis() + 60000;
         autoStepSince = SystemClock.uptimeMillis();
         autoStep = searchFirst ? AUTO_OPEN_SEARCH : AUTO_HOME;
-        logAuto("Pedido: " + (autoQuery.isEmpty() ? "(retomar Continue Watching)" : autoQuery)
-                + " | modo: " + (searchFirst ? "busca no Max" : "Continue Watching/home")
-                + " | variantes: " + autoVariants);
+        logAuto("Request: " + (autoQuery.isEmpty() ? "(resume Continue Watching)" : autoQuery)
+                + " | mode: " + (searchFirst ? "Max search" : "Continue Watching/home")
+                + " | variants: " + autoVariants);
         Intent intent = getPackageManager().getLaunchIntentForPackage("com.wbd.stream");
         if (intent == null) intent = getPackageManager().getLeanbackLaunchIntentForPackage("com.wbd.stream");
-        if (intent == null) { finishAuto(false, "Max não encontrado neste aparelho"); return; }
+        if (intent == null) { finishAuto(false, "Max not found on this device"); return; }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
-        logAuto("Max aberto; procurando o cartão…");
+        logAuto("Max opened; looking for the card…");
         handler.removeCallbacks(autoPoll);
         handler.postDelayed(autoPoll, 1800);
     }
@@ -334,11 +334,11 @@ public class TvAccessibilityService extends AccessibilityService {
     private void finishAuto(boolean ok, String msg) {
         autoStep = 0;
         handler.removeCallbacks(autoPoll);
-        logAuto((ok ? "SUCESSO: " : "FALHOU: ") + msg);
+        logAuto((ok ? "SUCCESS: " : "FAILED: ") + msg);
         toast("TV Bridge: " + msg);
         // Relatório final = log da automação + leitura da tela onde parou
-        String log = "TV Bridge 1.3 — automação Max\n" + autoLog + "\n";
-        capture("fim da automação");
+        String log = "TV Bridge " + CommandExecutor.VERSION + " — Max automation\n" + autoLog + "\n";
+        capture("end of automation");
         Store.lastReport = log + Store.lastReport;
         java.util.function.BiConsumer<Boolean, String> listener = autoDoneListener;
         if (listener != null) listener.accept(ok, msg);
@@ -347,7 +347,7 @@ public class TvAccessibilityService extends AccessibilityService {
     private void autoTick() {
         if (autoStep == 0) return;
         if (SystemClock.uptimeMillis() > autoDeadline) {
-            finishAuto(false, "tempo esgotado na etapa " + autoStep);
+            finishAuto(false, "timed out at step " + autoStep);
             return;
         }
         AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -361,12 +361,12 @@ public class TvAccessibilityService extends AccessibilityService {
         // Tocando? Sessão de mídia é a prova mais forte.
         String playing = mediaPlayingTitle();
         if (playing != null && (autoStep == AUTO_DETAIL || autoStep == AUTO_PLAYER)) {
-            finishAuto(true, "tocando no Max: " + playing);
+            finishAuto(true, "playing on Max: " + playing);
             return;
         }
         // Controles do player visíveis também provam reprodução.
         if (autoStep == AUTO_PLAYER && findExactLabel(root, "pause", "pausar") != null) {
-            finishAuto(true, "player do Max tocando (botão Pause visível)");
+            finishAuto(true, "Max player is playing (Pause button visible)");
             return;
         }
 
@@ -374,7 +374,7 @@ public class TvAccessibilityService extends AccessibilityService {
             case AUTO_HOME: {
                 AccessibilityNodeInfo card = findCard(root);
                 if (card != null) {
-                    logAuto("Cartão encontrado: " + labelOf(card));
+                    logAuto("Card found: " + labelOf(card));
                     markTried(card);
                     if (clickNode(card)) {
                         autoStep = AUTO_DETAIL;
@@ -386,13 +386,13 @@ public class TvAccessibilityService extends AccessibilityService {
                         autoSearched = true;
                         autoStep = AUTO_SEARCH;
                         autoStepSince = SystemClock.uptimeMillis();
-                        logAuto("Não estava na home; abrindo a busca do Max…");
+                        logAuto("Not on the home screen; opening Max search…");
                     } else if (inStep > 15000) {
-                        finishAuto(false, "não achei o programa nem o botão de busca na home do Max");
+                        finishAuto(false, "could not find the show or the search button on the Max home screen");
                         return;
                     }
                 } else if (inStep > 20000) {
-                    finishAuto(false, "não achei \"" + autoQuery + "\" na home do Max");
+                    finishAuto(false, "could not find \"" + autoQuery + "\" on the Max home screen");
                     return;
                 }
                 break;
@@ -404,11 +404,11 @@ public class TvAccessibilityService extends AccessibilityService {
                 } else {
                     AccessibilityNodeInfo search = findExactLabel(root, "search", "buscar");
                     if (search != null && clickNode(search)) {
-                        logAuto("Abrindo a busca do Max…");
+                        logAuto("Opening Max search…");
                         autoStep = AUTO_SEARCH;
                         autoStepSince = SystemClock.uptimeMillis();
                     } else if (inStep > 20000) {
-                        finishAuto(false, "abri o Max, mas não achei o botão Search");
+                        finishAuto(false, "opened Max, but could not find the Search button");
                         return;
                     }
                 }
@@ -423,11 +423,11 @@ public class TvAccessibilityService extends AccessibilityService {
                             AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
                             autoSearchText);
                     boolean ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-                    logAuto("Busca digitada (" + ok + "): " + autoSearchText);
+                    logAuto("Search typed (" + ok + "): " + autoSearchText);
                     autoStep = AUTO_RESULTS;
                     autoStepSince = SystemClock.uptimeMillis();
                 } else if (inStep > 12000) {
-                    finishAuto(false, "abri a busca, mas não achei o campo de texto");
+                    finishAuto(false, "opened search, but could not find the text field");
                     return;
                 }
                 break;
@@ -435,28 +435,28 @@ public class TvAccessibilityService extends AccessibilityService {
             case AUTO_RESULTS: {
                 AccessibilityNodeInfo card = findCard(root);
                 if (card != null && inStep > 1500) {
-                    logAuto("Resultado encontrado: " + labelOf(card));
+                    logAuto("Result found: " + labelOf(card));
                     markTried(card);
                     if (clickNode(card)) {
                         autoStep = AUTO_DETAIL;
                         autoStepSince = SystemClock.uptimeMillis();
                     }
                 } else if (inStep > 15000) {
-                    finishAuto(false, "a busca do Max não mostrou \"" + autoQuery + "\"");
+                    finishAuto(false, "Max search did not show \"" + autoQuery + "\"");
                     return;
                 }
                 break;
             }
             case AUTO_DETAIL: {
                 if (isSearchScreen(root) && inStep > 2500) {
-                    logAuto("O clique não saiu da busca; tentando o próximo resultado…");
+                    logAuto("The click did not leave search; trying the next result…");
                     autoStep = AUTO_RESULTS;
                     autoStepSince = SystemClock.uptimeMillis() - 2000;
                     break;
                 }
                 AccessibilityNodeInfo play = findPlayButton(root);
                 if (play != null) {
-                    logAuto("Botão de tocar: " + labelOf(play));
+                    logAuto("Play button: " + labelOf(play));
                     if (clickNode(play)) {
                         autoStep = AUTO_PLAYER;
                         autoStepSince = SystemClock.uptimeMillis();
@@ -466,24 +466,24 @@ public class TvAccessibilityService extends AccessibilityService {
                     AccessibilityNodeInfo ep = findEpisode(root);
                     if (ep != null) {
                         autoDetailClicks++;
-                        logAuto("Clicando no episódio: " + labelOf(ep));
+                        logAuto("Clicking the episode: " + labelOf(ep));
                         clickNode(ep);
                         autoStepSince = SystemClock.uptimeMillis();
                     } else if (inStep > 15000) {
-                        finishAuto(false, "abri o programa, mas não achei Play nem episódio");
+                        finishAuto(false, "opened the show, but found no Play button or episode");
                         return;
                     }
                 } else if (inStep > 20000) {
                     // Cartão do Continue Watching costuma tocar direto;
                     // se nada provou reprodução até aqui, reporta onde parou.
-                    finishAuto(false, "cliquei, mas não confirmei reprodução (sem sessão de mídia nem Pause)");
+                    finishAuto(false, "clicked, but could not confirm playback (no media session or Pause button)");
                     return;
                 }
                 break;
             }
             case AUTO_PLAYER: {
                 if (inStep > 15000) {
-                    finishAuto(false, "apertei Play, mas não confirmei reprodução");
+                    finishAuto(false, "pressed Play, but could not confirm playback");
                     return;
                 }
                 break;
@@ -668,7 +668,7 @@ public class TvAccessibilityService extends AccessibilityService {
                     MediaMetadata md = c.getMetadata();
                     String title = md == null ? null
                             : md.getString(MediaMetadata.METADATA_KEY_TITLE);
-                    return title == null || title.isEmpty() ? "(sem título na sessão)" : title;
+                    return title == null || title.isEmpty() ? "(no title in session)" : title;
                 }
             }
         } catch (Exception ignored) {
@@ -862,13 +862,13 @@ public class TvAccessibilityService extends AccessibilityService {
             values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
             values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TVBridge");
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) return "(falhou)";
+            if (uri == null) return "(failed)";
             try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                 out.write(content.getBytes(StandardCharsets.UTF_8));
             }
             return "Downloads/TVBridge/" + name;
         } catch (Exception ex) {
-            return "(falhou: " + ex.getMessage() + ")";
+            return "(failed: " + ex.getMessage() + ")";
         }
     }
 
@@ -880,13 +880,13 @@ public class TvAccessibilityService extends AccessibilityService {
             values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
             values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/TVBridge");
             Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) return "(falhou)";
+            if (uri == null) return "(failed)";
             try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
             }
             return "Pictures/TVBridge/" + name;
         } catch (Exception ex) {
-            return "(falhou: " + ex.getMessage() + ")";
+            return "(failed: " + ex.getMessage() + ")";
         }
     }
 

@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.3";
+    public static final String VERSION = "1.4";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -90,7 +90,7 @@ public final class CommandExecutor {
             result.put("screen", screenSummary());
         } catch (Exception ignored) {}
         RemotePilot.get(context).noteCommand(
-                name + " -> " + (result.optBoolean("ok") ? "ok" : "erro"));
+                name + " -> " + (result.optBoolean("ok") ? "ok" : "error"));
         return result;
     }
 
