@@ -54,6 +54,7 @@ public class TvAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        getSystemService(android.app.job.JobScheduler.class).cancel(AdbFix.RETRY_JOB);
         toast("TV Bridge: accessibility on");
         // Remote control remota religa sozinha com a acessibilidade.
         RemotePilot.get(this).start();

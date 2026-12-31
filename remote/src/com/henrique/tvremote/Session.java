@@ -29,13 +29,16 @@ final class Session implements Runnable {
 
         /** The end of a sendText(); clear is true when the typed box may be emptied. */
         void onTextDone(boolean clear, String message);
+
+        /** The TV's accessibility state, each time it is learned. */
+        void onAccessibility(boolean off);
     }
 
     /** Shown when the TV reports accessibility=false (Android 13/14 resets the allow after an update). */
     static final String ACCESSIBILITY_OFF_HELP = "Accessibility is off on the TV. After an update Android"
-            + " blocks it until you run once over ADB (Network debugging on):\n"
-            + "appops set com.henrique.tvbridge ACCESS_RESTRICTED_SETTINGS allow\n"
-            + "TV Bridge turns itself back on right after.";
+            + " blocks it. Tap \"TV setup\" to unblock it from this phone (same Wi-Fi), or if pairing fails, run over"
+            + " ADB:\nappops set com.henrique.tvbridge ACCESS_RESTRICTED_SETTINGS allow"
+            + "\npm grant com.henrique.tvbridge android.permission.WRITE_SECURE_SETTINGS";
 
     private static final long STATE_PERIOD_MS = 10000;
     private static final long SHOT_PERIOD_MS = 2000;
@@ -244,6 +247,7 @@ final class Session implements Runnable {
             // The TV answered, so it is online; some screens refuse capture.
             if (accessibilityOff || result.optString("error").contains("accessibility is off")) {
                 set(State.ONLINE, ACCESSIBILITY_OFF_HELP);
+                listener.onAccessibility(true);
             } else {
                 set(State.ONLINE, "Screenshot unavailable (protected video)");
             }
@@ -261,6 +265,7 @@ final class Session implements Runnable {
         JSONObject data = result.optJSONObject("data");
         if (data != null && data.has("accessibility")) {
             accessibilityOff = !data.optBoolean("accessibility");
+            listener.onAccessibility(accessibilityOff);
         }
     }
 

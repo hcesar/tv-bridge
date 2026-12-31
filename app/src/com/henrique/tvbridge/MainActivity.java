@@ -1,6 +1,8 @@
 package com.henrique.tvbridge;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -30,6 +32,8 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView helpView;
     private long lastSelfEnable;
+    private TextView adbView;
+    private Button adbButton;
     private TextView pilotUrlView;
     private TextView pilotStatusView;
     private ImageView qrView;
@@ -44,6 +48,8 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         SelfEnable.tryEnable(this);
+        AdbFix.scheduleKeepAlive(this);
+        AdbFix.kick(this);
 
         // TVs de 1080p e 720p têm ~960x540 dp. Margens de 5% (48x27 dp) por
         // causa do overscan; o conteúdo cabe nos 486 dp restantes.
@@ -76,6 +82,10 @@ public class MainActivity extends Activity {
         helpView.setVisibility(View.GONE);
         left.addView(helpView);
 
+        adbView = text("", 13, 0xFFB9D2DB, false);
+        adbView.setPadding(0, 0, 0, dp(8));
+        left.addView(adbView);
+
         pilotToggleButton = button("Turn off remote control", v -> {
             RemotePilot p = RemotePilot.get(this);
             p.setEnabled(!p.isEnabled());
@@ -90,6 +100,8 @@ public class MainActivity extends Activity {
         }));
         left.addView(button("Accessibility", v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        adbButton = button("Set up ADB auto-fix", v -> showAdbSetup());
+        left.addView(adbButton);
         left.addView(button("Notification access", v ->
                 startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
         left.addView(button("Check for updates", v ->
@@ -175,22 +187,31 @@ public class MainActivity extends Activity {
         if (!a11y && now - lastSelfEnable > 10000) {
             lastSelfEnable = now;
             SelfEnable.tryEnable(this);
+            AdbFix.kick(this);
         }
+        boolean paired = AdbFix.isPaired(this);
+        String result = AdbFix.lastResult(this);
+        adbView.setText(result);
+        adbView.setVisibility(result.isEmpty() ? View.GONE : View.VISIBLE);
+        adbButton.setText(paired ? "ADB auto-fix: pair again" : "Set up ADB auto-fix");
         if (a11y) {
             helpView.setVisibility(View.GONE);
         } else {
             // Texto curto: cabe nos 486 dp úteis; o ScrollView cobre o resto.
             String help = "Android blocks accessibility after an update.\n"
-                    + "Over ADB (Network debugging on), run:\n";
-            if (!SelfEnable.canWriteSecure(this)) help += SelfEnable.GRANT_CMD + "\n";
-            help += SelfEnable.ALLOW_CMD + "\nIt turns on by itself right after."
+                    + (paired ? "Unblocking over ADB. If it stays off, check that Network\n"
+                            + "debugging is on.\n"
+                            : "Press \"Set up ADB auto-fix\" once.\n");
+            help += "If auto-fix fails, run over ADB:\n" + SelfEnable.ALLOW_CMD
+                    + "\n" + SelfEnable.GRANT_CMD
                     + "\nTip: update via \"Check for updates\" below — file installs reset this.";
             helpView.setText(help);
             helpView.setVisibility(View.VISIBLE);
         }
         statusView.setText((a11y ? "●  Accessibility on" : "○  Accessibility off")
                 + "\n" + (notif ? "●  Notification access on"
-                                : "○  Notification access off"));
+                                : "○  Notification access off")
+                + "\n" + (paired ? "●  ADB auto-fix paired" : "○  ADB auto-fix not set up"));
         statusView.setTextColor(a11y ? 0xFFBFE8C8 : 0xFFFFD166);
         RemotePilot p = RemotePilot.get(this);
         pilotUrlView.setText(p.pilotUrl());
@@ -199,6 +220,34 @@ public class MainActivity extends Activity {
                 + " · " + p.status()
                 + (last.isEmpty() ? "" : "\nLast command: " + last));
         pilotToggleButton.setText(p.isEnabled() ? "Turn off remote control" : "Turn on remote control");
+    }
+
+    private void showAdbSetup() {
+        String ip = AdbFix.localAddress();
+        new AlertDialog.Builder(this)
+                .setTitle("Set up ADB auto-fix (once)")
+                .setMessage("1. Settings > System > About: press \"Android TV OS build\" 7 times.\n"
+                        + "2. Settings > System > Developer options: turn on USB debugging and "
+                        + "Network debugging. If there is a \"Disable ADB authorization timeout\" "
+                        + "switch, turn it on too.\n"
+                        + "3. Press Pair now. When the TV asks to allow debugging, tick "
+                        + "\"Always allow from this computer\" and press Allow.\n\n"
+                        + "4. Leave Network debugging on. TV Bridge will restore both permissions automatically."
+                        + (ip.isEmpty() ? "" : "\nTV address (for TV Remote): " + ip))
+                .setPositiveButton("Pair now", (d, w) -> AdbFix.pair(this, msg -> runOnUiThread(() -> {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    refreshStatus();
+                })))
+                .setNeutralButton("Developer options", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(this, "Turn on developer options first (step 1).",
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void loadQr() {

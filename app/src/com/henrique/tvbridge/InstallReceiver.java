@@ -18,6 +18,7 @@ public class InstallReceiver extends BroadcastReceiver {
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
             Toast.makeText(context, "TV Bridge updated.", Toast.LENGTH_LONG).show();
             SelfEnable.tryEnable(context);
+            AdbFix.kick(context);
         } else {
             String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
             Toast.makeText(context, "Update failed: " + msg, Toast.LENGTH_LONG).show();

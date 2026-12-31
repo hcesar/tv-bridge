@@ -146,6 +146,8 @@ public final class RemotePilot {
             try {
                 if (!prefs.getBoolean("registered", false)) register();
                 status = "waiting for commands";
+                // Picks up an unblock done from outside (TV Remote or a computer).
+                AdbFix.kick(context);
                 JSONObject resp = httpJson("GET", "/r/" + roomId() + "/poll?wait=25", null, 35000);
                 lastPollOk = System.currentTimeMillis();
                 JSONArray commands = resp.optJSONArray("commands");

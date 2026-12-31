@@ -31,4 +31,25 @@ public class SelfEnable {
             return true;
         } catch (Exception e) { return false; }
     }
+
+    /**
+     * Removes this service from the enabled list and adds it again, so Android
+     * binds it even if it stayed listed while blocked.
+     */
+    static void rebind(Context c) {
+        try {
+            String me = c.getPackageName() + "/" + TvAccessibilityService.class.getName();
+            String cur = Settings.Secure.getString(c.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            StringBuilder others = new StringBuilder();
+            for (String s : (cur == null ? "" : cur).split(":")) {
+                if (s.isEmpty() || s.equals(me)) continue;
+                if (others.length() > 0) others.append(':');
+                others.append(s);
+            }
+            Settings.Secure.putString(c.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others.toString());
+        } catch (Exception ignored) { }
+        tryEnable(c);
+    }
 }

@@ -32,6 +32,9 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "build-tools;34.0.0" "platforms;android-34" >/dev/null
 
+      - name: ADB client tests
+        run: bash tools/test_adb.sh
+
       - name: Generate launcher icons
         run: |
           python3 -m pip install --quiet pillow

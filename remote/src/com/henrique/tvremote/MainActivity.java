@@ -25,6 +25,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -52,11 +53,14 @@ public class MainActivity extends Activity {
     private String sendingText;
     /** Same limit as TV Bridge's type_text. */
     private static final int MAX_TEXT = 200;
+    private AdbFix adbFix;
+    private Button tvSetup;
 
     @Override
     protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         pairing = Pairing.parse(prefs().getString(KEY_URL, null));
+        adbFix = new AdbFix(this, text -> runOnUiThread(() -> showAdbMessage(text)));
         show();
         if (savedState == null
                 && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
@@ -75,6 +79,7 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         startSession();
+        adbFix.keepAlive();
     }
 
     @Override
@@ -161,6 +166,42 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK", null).show();
     }
 
+    // ---------- TV setup over ADB ----------
+
+    private void showTvSetup() {
+        LinearLayout column = column();
+        column.setPadding(dp(20), dp(8), dp(20), 0);
+        column.addView(text("Phone and TV must be on the same Wi-Fi.\n"
+                + "1. On the TV: Settings > System > About, press \"Android TV OS build\" 7 times.\n"
+                + "2. Developer options: turn on USB debugging and Network debugging. If there is a "
+                + "\"Disable ADB authorization timeout\" switch, turn it on too.\n"
+                + "3. Type the TV's address (TV Bridge shows it under \"Set up ADB auto-fix\") and "
+                + "tap Pair.\n"
+                + "4. On the TV, tick \"Always allow from this computer\" and press Allow.", 14));
+        final EditText input = new EditText(this);
+        input.setHint("TV address, e.g. 192.168.1.20");
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setText(adbFix.host());
+        column.addView(input);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(column);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("Automatic accessibility fix")
+                .setView(scroll)
+                .setPositiveButton("Pair", (d, w) -> adbFix.pair(input.getText().toString().trim()))
+                .setNegativeButton("Close", null);
+        if (adbFix.isPaired()) dialog.setNeutralButton("Unblock now", (d, w) -> adbFix.unblockNow());
+        dialog.show();
+    }
+
+    private void showAdbMessage(String text) {
+        if (isFinishing() || isDestroyed()) return;
+        // Without a connected TV there is no message line.
+        if (pairing != null) message.setText(text);
+        else Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
     // ---------- session ----------
 
     private void startSession() {
@@ -199,6 +240,11 @@ public class MainActivity extends Activity {
                     message.setText(text);
                     updateEnabled();
                 });
+            }
+
+            @Override
+            public void onAccessibility(boolean off) {
+                ui(off ? adbFix::unblockIfDue : adbFix::accessibilityBack);
             }
 
             /** Drops updates from a session that was already replaced. */
@@ -313,6 +359,8 @@ public class MainActivity extends Activity {
         }), new LinearLayout.LayoutParams(-1, dp(64)));
         column.addView(button("Scan QR code", "Scan QR code", v -> scan()),
                 new LinearLayout.LayoutParams(-1, dp(64)));
+        column.addView(button("TV setup (ADB auto-fix)", "TV setup", v -> showTvSetup()),
+                new LinearLayout.LayoutParams(-1, dp(64)));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
@@ -353,6 +401,8 @@ public class MainActivity extends Activity {
         });
         textSend = button("Send", "Send text to the TV", v -> sendText());
         textSend.setTextSize(16);
+        tvSetup = button("TV setup", "Set up automatic accessibility fix", v -> showTvSetup());
+        tvSetup.setTextSize(14);
         disconnect = button("Disconnect", "Disconnect and forget this TV", v ->
                 new AlertDialog.Builder(this)
                         .setMessage("Forget this TV? You will need the pairing link again.")
@@ -370,12 +420,14 @@ public class MainActivity extends Activity {
         detach(disconnect);
         detach(textBox);
         detach(textSend);
+        detach(tvSetup);
         boolean landscape = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(tvSetup, new LinearLayout.LayoutParams(-2, dp(48)));
         header.addView(disconnect, new LinearLayout.LayoutParams(-2, dp(48)));
 
         LinearLayout dpad = column();

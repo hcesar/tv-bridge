@@ -27,6 +27,30 @@ on the TV. **It is a password.** Any of these works:
 The link is kept only in the app's private storage (excluded from backups).
 The app connects straight away next time. *Disconnect* erases it.
 
+## TV setup (ADB auto-fix)
+
+TV Remote 1.5+ unblocks TV Bridge's accessibility from the phone, for TVs where TV Bridge
+cannot do it by itself (see the main README, *Automatic unblock over ADB*).
+Phone and TV must be on the same Wi-Fi, with *Network debugging* on.
+
+1. Tap **TV setup**, type the TV's local address and tap **Pair**.
+2. On the TV tick *Always allow from this computer*, then *Allow*.
+
+Keep Network debugging on. At pairing and whenever the TV reports
+accessibility off while TV Remote is open, the phone runs two fixed commands:
+
+```sh
+appops set com.henrique.tvbridge ACCESS_RESTRICTED_SETTINGS allow
+pm grant com.henrique.tvbridge android.permission.WRITE_SECURE_SETTINGS
+```
+
+TV Bridge can then turn accessibility back on automatically. Retries start
+after a minute and back off to 15 minutes. If either command fails, check
+the error and follow the fallback steps in TV Bridge.
+*Unblock now* in the same dialog does it on demand. The RSA key stays in the
+app's private storage. This is the only part of the app that talks to the TV
+directly; nothing about it goes through the relay.
+
 ## Behaviour
 
 - Screenshots are requested only while the app is in the foreground. If one is

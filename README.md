@@ -138,6 +138,107 @@ read it; Android 10+ normally hides it from background apps, so in
 practice **the clipboard is left empty** and what was there is lost. It
 needs a field that offers the paste action; otherwise the keypad is tried.
 
+## Automatic unblock over ADB
+
+TV Bridge 1.10+ contains a small ADB client. Pair it **once**. When
+accessibility stays off after boot or an update, the paired client runs
+both commands automatically, in order:
+
+```sh
+appops set com.henrique.tvbridge ACCESS_RESTRICTED_SETTINGS allow
+pm grant com.henrique.tvbridge android.permission.WRITE_SECURE_SETTINGS
+```
+
+The first lifts the restriction. The second lets TV Bridge turn its service
+back on. Both must exit successfully. If either fails, check the error and
+follow the fallback instructions on the TV.
+
+### Pair on the TV (route 1: TV Bridge to itself)
+
+1. *Settings → System → About*: press **Android TV OS build** 7 times.
+2. *Settings → System → Developer options*: turn on **USB debugging** and
+   **Network debugging**. If there is **Disable ADB authorization timeout**,
+   turn it on.
+3. Open **TV Bridge → Set up ADB auto-fix → Pair now**.
+4. In the *Allow USB debugging?* dialog, tick **Always allow from this
+   computer** and press **Allow**.
+
+The screen then shows *ADB auto-fix paired*. TV Bridge reconnects once right
+away to check the key was remembered; if you allowed it only once, it says so.
+If an old dialog is still on screen, answer it and press *Pair now* again.
+
+### Pair from the phone (route 2: TV Remote to the TV)
+
+Use it if route 1 cannot connect. Same steps 1 and 2, then in **TV Remote →
+TV setup** type the TV's address (TV Bridge shows it in the setup dialog),
+tap **Pair** and accept the dialog on the TV. TV Remote runs both commands when
+the TV reports accessibility off; that needs TV Remote open on the same
+Wi-Fi. TV Bridge picks the result up within about half a minute while its
+process is running; otherwise open TV Bridge on the TV.
+
+### What is still manual
+
+- Pair once and authorize the client on the TV as described above.
+- **Network debugging must stay on.** If a reboot or update switches it off,
+  turn it on again; TV Bridge retries with increasing delays (1 to 30
+  minutes), or at once if you open it after a while.
+- Pairing again if you revoke USB debugging authorizations, clear the app's
+  data or reinstall it. Android also forgets a key unused for 7 days unless
+  the timeout is disabled; TV Bridge connects once a day to prevent that.
+
+### How it works and what it does not do
+
+- It is the classic network-debugging protocol: TCP port 5555 with RSA key
+  authentication (`CNXN`, `AUTH`, `OPEN shell:`), in `AdbClient.java`
+  (duplicated in the two apps; `tools/test_adb.sh` keeps them identical).
+- **Wireless debugging with a pairing code is not implemented.** It runs over
+  TLS 1.3 with a SPAKE2/Ed25519 exchange bound to the TLS keying-material
+  exporter, plus mDNS to find the ports. Android's public APIs expose no
+  exporter, and there is no SPAKE2 library without Gradle. A TV that offers
+  only Wireless debugging, with nothing listening on 5555, cannot use either
+  route.
+- Both clients run only the two fixed commands above.
+  There is no shell field, and no relay command reaches the ADB client.
+- Automatic attempts never open a dialog on the TV; only *Pair* does.
+
+**Security.** A key accepted this way is a full ADB shell credential for the
+TV, even though these apps only run the two fixed commands. It is generated on the
+device, kept in the app's private storage (excluded from backups) and never
+logged or sent anywhere. *Network debugging* left on lets other devices on
+your network ask to connect; refuse dialogs you did not start. To undo, use
+*Developer options → Revoke USB debugging authorizations*.
+
+### Test script (Xiaomi MDZ-33-AA, Android TV 14)
+
+Note at each step what the TV Bridge screen says. An APK built locally is
+signed with a different key from the release builds, so Android refuses to
+install it over a release: uninstall TV Bridge (and TV Remote) first, or test
+with the release APKs built by CI.
+
+1. Install `tv-bridge.apk` 1.10 **with a file manager or Downloader** (this
+   sets the restriction, which is the case to test).
+2. Do steps 1 and 2 of the pairing. Write down whether the menu has *Network
+   debugging*, only *Wireless debugging*, or neither.
+3. Open TV Bridge, pair without granting any permissions externally (steps 3 and 4). Expected: *Paired*, *ADB auto-fix
+   paired*, and *Accessibility on* within 15 seconds.
+   - *nothing is listening on 127.0.0.1:5555*: Network debugging is not
+     serving localhost. Try route 2 over the LAN.
+   - *port needs Wireless debugging*: report it.
+4. Reboot the TV and wait 2 minutes without opening anything. Open TV Bridge.
+   Expected: accessibility on. Check that Network debugging is still on.
+5. Reinstall the same APK with the file manager, do **not** open the app for 2
+   minutes, then open it. Expected: *Unblocked over ADB* and accessibility on.
+   No debugging dialog.
+6. Publish or wait for a newer release and use **Check for updates**. Expected:
+   accessibility stays on or comes back by itself.
+7. Route 2: clear TV Bridge's data (so route 1 is unpaired; this also creates
+   a new relay pairing code). Install `tv-remote.apk` 1.5, connect it with the
+   new code, then **TV setup → Pair** and accept on the TV. Expected: *Paired*
+   on the phone and accessibility on. Then reinstall TV Bridge with the file
+   manager, open it on the TV and watch TV Remote. Expected: *Unblocking over
+   ADB…*, then accessibility returns without touching either device.
+8. Leave the TV unused for more than 7 days, then repeat step 5.
+
 ## Requirements
 
 - Android TV / Google TV device on **Android 11 (API 30) or newer**
@@ -167,8 +268,9 @@ repo's releases).
    turn off *Play Store → Settings → Play Protect → Scan apps*, install,
    then turn it back on.
 2. Open **TV Bridge**. It shows a QR code and the pairing URL.
-3. Enable accessibility: in the app, tap **Accessibility**, find
-   **TV Bridge** and turn it on. Also grant **notification access**
+3. Set up [ADB auto-fix](#automatic-unblock-over-adb) or enable
+   **TV Bridge** under **Accessibility** if Android allows it.
+   Also grant **notification access**
    (used to confirm what is playing).
 4. Scan the QR code with your phone and give the URL to whoever will
    pilot the TV. Keep it private — it is a password. Generate a new
@@ -178,9 +280,8 @@ repo's releases).
 
 Apps installed from a file are "restricted": on Android TV 13/14 there is
 no *Allow restricted settings* menu, and the accessibility switch
-silently turns back off. Fix it once over ADB (a phone app such as
-atvTools works — enable *Developer options → Network debugging* on the
-TV and connect from the phone on the same Wi-Fi):
+silently turns back off. Set up [ADB auto-fix](#automatic-unblock-over-adb).
+If auto-fix fails, use an authorized ADB shell as a fallback:
 
 ```sh
 appops set com.henrique.tvbridge ACCESS_RESTRICTED_SETTINGS allow
@@ -196,21 +297,19 @@ The second command also lets it re-enable itself after a reboot
 Android turns accessibility off again. Updating through the app's own
 **Check for updates** button should *not* reset it (see the AOSP notes
 below) — prefer that route. When accessibility does end up off,
-TV Bridge handles everything except that one command:
+the paired client runs both commands automatically.
 
-- On the TV, the main screen shows the exact command(s) to run whenever
-  accessibility is off. TV Remote (1.1+) shows the same instruction when
-  the TV reports accessibility off.
+- If auto-fix fails, TV Bridge and TV Remote show the fallback commands.
 - It re-enables itself as soon as the grant is back: right after an
   update (`MY_PACKAGE_REPLACED`), after boot, after its own in-app
   update, and every ~10 s while the app screen is open.
 
-**What stays manual, and why.** An app cannot grant itself this appop:
-`AppOpsManager.setMode` needs `MANAGE_APP_OPS_MODES`
-(`signature|installer|verifier`, not available to normal apps), and
-`OPSTR_ACCESS_RESTRICTED_SETTINGS` is a SystemApi, with its status even
-hidden from unprivileged readers. `WRITE_SECURE_SETTINGS` does not
-cover appops.
+**Why ADB is needed.** An app cannot grant itself this appop through Android's
+APIs: `AppOpsManager.setMode` needs `MANAGE_APP_OPS_MODES`
+(`signature|installer|verifier`), and `OPSTR_ACCESS_RESTRICTED_SETTINGS` is a
+SystemApi. `WRITE_SECURE_SETTINGS` does not cover appops. The ADB shell may
+do it, so TV Bridge (or TV Remote) connects to the TV's own `adbd` as an
+authorized computer would.
 
 **What the AOSP source shows (android14-release).**
 - `InstallPackageHelper` sets the appop to `MODE_ERRORED` on install/update
@@ -229,22 +328,8 @@ cover appops.
   `isAccessibilityTargetAllowed`, which requires the appop to be
   `MODE_ALLOWED` (when `config_enhancedConfirmationModeEnabled` is true);
   otherwise it calls `disableAccessibilityServiceLocked` and skips the bind.
-  So the retries only take effect after the manual allow; they are a
+  So the retries only take effect after the appops allow; they are a
   convenience, not a workaround.
-
-**Design for a future ADB route (not implemented).** The app (or TV
-Remote) would act as a Wireless-debugging client: pair once with the
-code shown in *Developer options → Wireless debugging* (TLS 1.3 plus
-SPAKE2 over Edwards25519, password = pairing code + TLS exporter
-"adb-label"), discover the port via mDNS (`_adb-tls-pairing._tcp`,
-`_adb-tls-connect._tcp`), connect with the ADB wire protocol
-(CNXN/STLS/AUTH with an RSA key) and open `shell:appops set …`. It
-would go in a new `AdbClient` class called from `SelfEnable`. Missing:
-SPAKE2/Ed25519 implementation (a few hundred lines of crypto, no
-library available without Gradle), Conscrypt exporter access, and the
-fact that Wireless debugging must still be switched on (and the
-pairing dialog open) by hand on the TV. Reboot/update survival of the
-pairing was not verified.
 
 ## Build from source
 
