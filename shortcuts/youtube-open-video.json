@@ -1,0 +1,9 @@
+{
+  "name": "youtube-open-video",
+  "description": "YouTube (TV): open a video URL directly in the player. {{url}} is a full youtube.com/watch?v=... URL. Playback starts on its own; screenshots come back black (DRM).",
+  "steps": [
+    {"cmd": "open_url", "app": "youtube", "url": "{{url}}"},
+    {"cmd": "wait", "ms": 6000},
+    {"cmd": "state"}
+  ]
+}

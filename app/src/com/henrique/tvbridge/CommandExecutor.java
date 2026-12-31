@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.0";
+    public static final String VERSION = "1.1";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -123,6 +123,8 @@ public final class CommandExecutor {
             case "run_shortcut": return runShortcut(context, cmd, depth);
             case "list_shortcuts": return listShortcuts(context);
             case "delete_shortcut": return deleteShortcut(context, cmd);
+            case "export_shortcuts": return listShortcuts(context);
+            case "import_shortcuts": return importShortcuts(context, cmd);
             default: throw new Exception("comando desconhecido: " + name);
         }
     }
@@ -693,7 +695,10 @@ public final class CommandExecutor {
                 throw new Exception("passo inválido no atalho: " + stepCmd);
             }
         }
-        shortcutPrefs(context).edit().putString(name, steps.toString()).apply();
+        JSONObject stored = new JSONObject()
+                .put("description", cmd.optString("description", ""))
+                .put("steps", steps);
+        shortcutPrefs(context).edit().putString(name, stored.toString()).apply();
         return new JSONObject().put("saved", name).put("steps", steps.length());
     }
 
@@ -702,7 +707,17 @@ public final class CommandExecutor {
         String name = cmd.optString("name", "").trim();
         String stored = shortcutPrefs(context).getString(name, null);
         if (stored == null) throw new Exception("atalho não encontrado: " + name);
-        JSONArray steps = new JSONArray(stored);
+        JSONArray steps = storedSteps(stored);
+        JSONObject params = cmd.optJSONObject("params");
+        if (params != null) {
+            String json = steps.toString();
+            java.util.Iterator<String> keys = params.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                json = json.replace("{{" + k + "}}", params.optString(k, ""));
+            }
+            steps = new JSONArray(json);
+        }
         JSONArray stepResults = new JSONArray();
         for (int i = 0; i < steps.length(); i++) {
             JSONObject step = steps.getJSONObject(i);
@@ -723,10 +738,42 @@ public final class CommandExecutor {
         JSONArray list = new JSONArray();
         SharedPreferences prefs = shortcutPrefs(context);
         for (String name : shortcutNames(context)) {
-            JSONArray steps = new JSONArray(prefs.getString(name, "[]"));
-            list.put(new JSONObject().put("name", name).put("steps", steps));
+            String stored = prefs.getString(name, "[]");
+            list.put(new JSONObject().put("name", name)
+                    .put("description", storedDescription(stored))
+                    .put("steps", storedSteps(stored)));
         }
         return new JSONObject().put("shortcuts", list);
+    }
+
+    private static JSONArray storedSteps(String stored) throws Exception {
+        stored = stored.trim();
+        if (stored.startsWith("{")) return new JSONObject(stored).optJSONArray("steps");
+        return new JSONArray(stored); // formato antigo: só a lista de passos
+    }
+
+    private static String storedDescription(String stored) {
+        try {
+            stored = stored.trim();
+            if (stored.startsWith("{")) return new JSONObject(stored).optString("description", "");
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    private static JSONObject importShortcuts(Context context, JSONObject cmd) throws Exception {
+        JSONArray list = cmd.optJSONArray("shortcuts");
+        if (list == null) throw new Exception("import_shortcuts precisa de {shortcuts:[{name,description,steps}]}");
+        int imported = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.getJSONObject(i);
+            JSONObject save = new JSONObject()
+                    .put("name", item.optString("name", ""))
+                    .put("description", item.optString("description", ""))
+                    .put("steps", item.optJSONArray("steps"));
+            saveShortcut(context, save);
+            imported++;
+        }
+        return new JSONObject().put("imported", imported);
     }
 
     private static JSONObject deleteShortcut(Context context, JSONObject cmd) throws Exception {

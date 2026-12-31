@@ -82,7 +82,7 @@ public class MainActivity extends Activity {
         left.addView(button("Acesso a notificações", v ->
                 startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
 
-        TextView version = text("Versão 1.0", 13, 0xFF7FA3B0, false);
+        TextView version = text("Versão 1.1", 13, 0xFF7FA3B0, false);
         version.setPadding(0, dp(18), 0, 0);
         left.addView(version);
 

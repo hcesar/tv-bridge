@@ -1,0 +1,121 @@
+# TV Bridge — guide for AI agents
+
+You are piloting a real Android TV / Google TV through the TV Bridge app.
+Read this before sending commands.
+
+## Connect
+
+The user gives you a pairing URL:
+
+```
+https://tvbridge.gamecenter-hc.workers.dev/r/<roomId>#<token>
+```
+
+- `roomId` is the path segment after `/r/`; `token` is the fragment after `#`.
+- **The token is a password.** Never log it, commit it, or repeat it back
+  unnecessarily. If it leaks, tell the user to generate a new code in the app.
+- Every request carries `Authorization: Bearer <token>`.
+
+```sh
+BASE=https://tvbridge.gamecenter-hc.workers.dev
+ROOM=<roomId>; TOKEN=<token>
+
+# Send a batch of commands (they run in order, stopping at the first error)
+curl -X POST $BASE/r/$ROOM/commands \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"commands":[{"id":"c1","cmd":"state"}]}'
+
+# Read results (wait = long-poll seconds; repeat with a short wait if needed)
+curl "$BASE/r/$ROOM/results?ids=c1&wait=10" -H "Authorization: Bearer $TOKEN"
+
+# Is the TV online?
+curl $BASE/r/$ROOM/status -H "Authorization: Bearer $TOKEN"
+```
+
+Rules that will bite you if ignored:
+
+- **Command ids must be unique** (prefix them with a timestamp).
+  Reusing an id returns the *old* result and makes you think a batch did
+  not run — re-sending it then duplicates actions (e.g. typed text).
+- A batch stops at the first failing command; the rest stay `pending`
+  and never run.
+- Commands expire after 5 minutes. If the TV is offline (standby, app
+  closed), nothing runs — ask the user to wake it instead of queueing.
+- Results include a `screen` summary (foreground package, focused label)
+  after each command. Use it to verify, not assume.
+
+`pilot.py` in this repo is a reference client:
+`TVBRIDGE_URL=<pairing url> python3 pilot.py '{"cmd":"state"}'`.
+
+## Shortcuts first — learn once, replay forever
+
+The bridge stores **shortcuts** on the device: named sequences of
+primitive commands, with `{{param}}` placeholders.
+
+- `{"cmd":"list_shortcuts"}` — what is already learned (name,
+  description, steps). **Check this first.**
+- `{"cmd":"run_shortcut","name":"disney-search-play","params":{"query":"retorno de jedi"}}`
+- `{"cmd":"save_shortcut","name":"...","description":"...","steps":[...]}`
+- `{"cmd":"delete_shortcut","name":"..."}`
+- `{"cmd":"export_shortcuts"}` / `{"cmd":"import_shortcuts","shortcuts":[...]}`
+  — move shortcuts between devices, or version them in this repo under
+  `shortcuts/` (one JSON file per shortcut, same shape as export).
+
+Workflow: if a shortcut exists for the app/task, run it and verify the
+result. If not, pilot manually (below), and once a sequence works,
+**save it as a shortcut** with a description of what you learned
+(entry point, quirks, how playback is confirmed), so the next agent
+just calls it. Prefer parameterized shortcuts (`{{query}}`) over
+one-off title-specific ones. If a shortcut breaks (layout changed),
+re-learn it manually and overwrite it with `save_shortcut`.
+
+## Piloting manually (learning a new app)
+
+Loop: `state` → `read_screen` → act → `read_screen` again. Never act
+blind twice in a row.
+
+Commands: `state`, `read_screen` (`maxNodes` ≤ 900), `read_windows`,
+`screenshot`, `open_app` (allowlist: `max`, `netflix`, `youtube`,
+`prime`, `disney`, `globoplay`, `tvbridge`), `open_url` (allowlisted
+streaming domains only, optional `app` to pin the package),
+`click_text`, `click_xy` (`{x,y}` or `{nx,ny}` fractions), `swipe`,
+`click_focused`, `set_text` (`submit` optional), `type_keyboard`
+(types on the on-screen keyboard, key by key), `key`
+(`back|home|up|down|left|right|ok|play_pause`), `volume`
+(`delta`/`level`), `media` (`play|pause|next|previous`), `wait` (`ms`),
+`wait_for_text`, plus the shortcut commands above and the built-in
+`{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
+`resume_continue_watching` for Max.
+
+Hard-won lessons:
+
+- **Always use the app's search** when there is one. Rows and layouts
+  change; search does not. Deep links to a search screen
+  (e.g. `https://www.disneyplus.com/search`) beat hunting for a search
+  icon — some sidebars are not in the accessibility tree at all.
+- **TV apps ignore touch.** `click_xy`/gestures work on phones, not as
+  the main route on TV. Click/focus nodes from the tree; D-pad `key`
+  commands fall back to geometric focus movement.
+- The search field itself matches the typed title — never click the
+  editable field or the "N results found" announcement; click the
+  result card.
+- Confirm playback before claiming success: a `playing` node in the
+  tree, a Pause button, or the media session in `state`. Screenshots of
+  DRM video are black; menus screenshot fine.
+- Profile pickers, PINs and expired logins stop automation. If you hit
+  one, ask the user which profile / to log in — do not guess.
+- "Continue watching" / last-episode state lives inside the user's
+  profile in each app; there is no external source for it.
+- Never rent, buy or subscribe to anything. If a title is not included
+  in an existing subscription, stop and tell the user.
+- Titles may be catalogued under another language (e.g. "Largados e
+  Pelados" = "Naked and Afraid" on Max). Search the catalogue title.
+
+## Safety
+
+- The pairing URL grants screen reading, screenshots and clicks.
+  Treat it as a credential; use it only for the task the user asked.
+- Do not change device settings, accounts or subscriptions unless the
+  user explicitly asked.
+- Leave the TV in a sane state when done (pause or Home if you started
+  something only as a test, and say so).
