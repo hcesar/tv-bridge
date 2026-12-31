@@ -5,3 +5,7 @@ app/debug.keystore
 relay/node_modules/
 relay/dist/
 icon.png
+remote/build/
+remote/*.apk
+remote/*.idsig
+remote/debug.keystore

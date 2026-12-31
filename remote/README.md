@@ -1,0 +1,45 @@
+# TV Remote (phone app)
+
+An Android phone remote for a TV running TV Bridge. It shows the TV screen
+(refreshed every 2 seconds) and has a D-pad with OK, Back, Home, Play/Pause
+and Volume. Tapping the picture clicks that point on the TV. It talks to the
+same relay as any other TV Bridge controller, so the phone does not need to be
+on the TV's network. Requires Android 7.0 (API 24) or newer.
+
+## Connect
+
+The pairing link (`https://<relay>/r/<roomId>#<token>`) is shown by TV Bridge
+on the TV. **It is a password.** Any of these works:
+
+- **Paste it** into the first screen and tap *Connect*.
+- **Scan QR code** button: uses an installed ZXing-compatible scanner app
+  (e.g. *Barcode Scanner*). The app ships no camera code or libraries.
+- **No scanner app:** scan the TV's QR with the phone camera or Google Lens,
+  then *Share* the link to *TV Remote*, or copy and paste it.
+- **Open the link:** for the default relay the app also handles the link
+  itself. Android 12+ sends web links to the browser unless you allow it under
+  *App info → Open by default → Add link*.
+
+The link is kept only in the app's private storage (excluded from backups).
+The app connects straight away next time. *Disconnect* erases it.
+
+## Behaviour
+
+- Screenshots are requested only while the app is in the foreground. If one is
+  slow, cycles are skipped instead of piling up.
+- Buttons are disabled while the TV is offline or not responding, so no key
+  press gets queued and runs later.
+- DRM-protected video shows as a black picture. That is expected.
+- The relay stores results for 10 minutes in a size-limited record. After
+  reading a screenshot, the app overwrites it by sending a zero-length `wait`
+  command with the same id. Keep this if you change the protocol code.
+
+## Build
+
+```sh
+bash remote/build.sh   # needs JDK 17 + Android SDK build-tools 34
+```
+
+Produces `remote/tv-remote.apk`. It is signed with `app/debug.keystore` when
+present (CI restores it there), otherwise with a generated
+`remote/debug.keystore`. Install it by sideloading.

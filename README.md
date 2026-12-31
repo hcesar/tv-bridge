@@ -40,6 +40,12 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 The pilot protocol is documented in the relay source
 (`relay/src/worker.js`) and `pilot.py` is a small reference client.
 
+## Phone remote
+
+`remote/` is an Android phone app that shows the TV screen and navigates it
+by hand (D-pad, Back, Home, volume, tap to click), using the same pairing
+link. See [remote/README.md](remote/README.md) to connect and build it.
+
 ## Requirements
 
 - Android TV / Google TV device on **Android 11 (API 30) or newer**

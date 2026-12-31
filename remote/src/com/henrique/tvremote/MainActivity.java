@@ -1,0 +1,413 @@
+package com.henrique.tvremote;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Connect screen and remote-control screen. */
+public class MainActivity extends Activity {
+    private static final int SCAN_REQUEST = 1;
+    private static final String PREFS = "remote";
+    private static final String KEY_URL = "pairingUrl";
+
+    private Pairing pairing;
+    private Session session;
+    private boolean resumed;
+
+    // Control screen views; kept across rotations.
+    private ScreenView screen;
+    private TextView status;
+    private TextView message;
+    private Button disconnect;
+    private LinearLayout pad;
+    private boolean online;
+
+    @Override
+    protected void onCreate(Bundle savedState) {
+        super.onCreate(savedState);
+        pairing = Pairing.parse(prefs().getString(KEY_URL, null));
+        show();
+        if (savedState == null
+                && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            handleIntent(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        startSession();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        stopSession();
+        super.onPause();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (pairing != null) arrange();
+    }
+
+    // ---------- pairing ----------
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private void handleIntent(Intent intent) {
+        String text = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            text = intent.getDataString();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        } else {
+            return;
+        }
+        setIntent(new Intent(this, MainActivity.class));
+        final Pairing next = Pairing.parse(Pairing.find(text));
+        if (next == null) {
+            alert("That is not a TV Bridge pairing link. It must include the part after #.");
+        } else if (pairing == null || !pairing.url().equals(next.url())) {
+            // Any app can send us a link, so the user confirms it.
+            new AlertDialog.Builder(this)
+                    .setTitle("Connect to this TV?")
+                    .setMessage("Relay: " + next.host()
+                            + (pairing == null ? "" : "\nThis replaces the current TV."))
+                    .setPositiveButton("Connect", (d, w) -> connect(next))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        }
+    }
+
+    private void connect(Pairing next) {
+        stopSession();
+        pairing = next;
+        prefs().edit().putString(KEY_URL, next.url()).apply();
+        show();
+        startSession();
+    }
+
+    private void forget() {
+        stopSession();
+        pairing = null;
+        prefs().edit().remove(KEY_URL).apply();
+        show();
+    }
+
+    private void scan() {
+        try {
+            startActivityForResult(new Intent("com.google.zxing.client.android.SCAN")
+                    .putExtra("SCAN_MODE", "QR_CODE_MODE")
+                    .putExtra("SAVE_HISTORY", false), SCAN_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            alert("No QR scanner app found.\n\nScan the code on the TV with your camera or "
+                    + "Google Lens, then choose Share and pick TV Remote (or Copy the link and "
+                    + "paste it here).");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != SCAN_REQUEST || result != RESULT_OK || data == null) return;
+        Pairing next = Pairing.parse(data.getStringExtra("SCAN_RESULT"));
+        if (next == null) alert("That QR code is not a TV Bridge pairing link.");
+        else connect(next);
+    }
+
+    private void alert(String text) {
+        new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK", null).show();
+    }
+
+    // ---------- session ----------
+
+    private void startSession() {
+        if (!resumed || pairing == null || session != null) return;
+        final Session[] self = new Session[1];
+        self[0] = new Session(pairing, new Session.Listener() {
+            @Override
+            public void onState(Session.State state, String detail) {
+                ui(() -> showState(state, detail));
+            }
+
+            @Override
+            public void onScreenshot(String jpegBase64) {
+                Bitmap bitmap;
+                try {
+                    byte[] jpeg = Base64.decode(jpegBase64, Base64.DEFAULT);
+                    bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+                } catch (IllegalArgumentException e) {
+                    return;
+                }
+                if (bitmap != null) ui(() -> screen.setImageBitmap(bitmap));
+            }
+
+            @Override
+            public void onMessage(String text) {
+                ui(() -> message.setText(text));
+            }
+
+            /** Drops updates from a session that was already replaced. */
+            private void ui(Runnable action) {
+                runOnUiThread(() -> {
+                    if (session == self[0]) action.run();
+                });
+            }
+        });
+        session = self[0];
+        showState(Session.State.CONNECTING, "");
+        session.start();
+    }
+
+    private void stopSession() {
+        if (session != null) session.stop();
+        session = null;
+    }
+
+    private void showState(Session.State state, String detail) {
+        String text;
+        int color;
+        switch (state) {
+            case ONLINE: text = "● Online"; color = Color.rgb(102, 222, 130); break;
+            case OFFLINE: text = "● TV offline. Wake it and open TV Bridge."; color = Color.rgb(255, 180, 80); break;
+            case NOT_RESPONDING: text = "● TV not responding"; color = Color.rgb(255, 180, 80); break;
+            case ERROR: text = "● Error"; color = Color.rgb(255, 110, 110); break;
+            default: text = "● Connecting…"; color = Color.LTGRAY;
+        }
+        status.setText(detail.isEmpty() ? text : text + "\n" + detail);
+        status.setTextColor(color);
+        online = state == Session.State.ONLINE;
+        enable(pad, online);
+        // A dimmed picture is an old one.
+        screen.setAlpha(online ? 1f : 0.4f);
+    }
+
+    private static void enable(View view, boolean enabled) {
+        if (view instanceof LinearLayout) {
+            LinearLayout group = (LinearLayout) view;
+            for (int i = 0; i < group.getChildCount(); i++) enable(group.getChildAt(i), enabled);
+        } else {
+            view.setEnabled(enabled);
+        }
+    }
+
+    // ---------- UI ----------
+
+    private void show() {
+        if (pairing == null) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            showConnect();
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            buildControls();
+            arrange();
+        }
+    }
+
+    private void showConnect() {
+        LinearLayout column = column();
+        column.setPadding(dp(24), dp(32), dp(24), dp(24));
+
+        TextView title = text("TV Remote", 28);
+        column.addView(title);
+        column.addView(text("Paste the pairing link shown by TV Bridge on the TV, or scan its QR code. "
+                + "The link is a password: it stays only on this phone.", 16));
+
+        final EditText input = new EditText(this);
+        input.setHint("https://…/r/…#…");
+        input.setSingleLine(true);
+        // "Visible password" keeps keyboards from learning or suggesting the token.
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setSaveEnabled(false);
+        if (Build.VERSION.SDK_INT >= 26) input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        column.addView(input);
+
+        column.addView(button("Connect", "Connect", v -> {
+            Pairing next = Pairing.parse(input.getText().toString());
+            if (next == null) input.setError("Paste the full https:// link, including the part after #");
+            else connect(next);
+        }), new LinearLayout.LayoutParams(-1, dp(64)));
+        column.addView(button("Scan QR code", "Scan QR code", v -> scan()),
+                new LinearLayout.LayoutParams(-1, dp(64)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(column);
+        setContentView(scroll);
+    }
+
+    private void buildControls() {
+        screen = new ScreenView(this);
+        screen.setBackgroundColor(Color.BLACK);
+        screen.setTapListener((nx, ny) -> {
+            screen.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            try {
+                send("Tap", new JSONObject().put("cmd", "click_xy").put("nx", nx).put("ny", ny));
+            } catch (JSONException ignored) {
+            }
+        });
+        status = text("", 16);
+        message = text("", 14);
+        message.setSingleLine(true);
+        disconnect = button("Disconnect", "Disconnect and forget this TV", v ->
+                new AlertDialog.Builder(this)
+                        .setMessage("Forget this TV? You will need the pairing link again.")
+                        .setPositiveButton("Disconnect", (d, w) -> forget())
+                        .setNegativeButton("Cancel", null)
+                        .show());
+        disconnect.setTextSize(14);
+    }
+
+    /** (Re)places the control views for the current orientation. */
+    private void arrange() {
+        detach(screen);
+        detach(status);
+        detach(message);
+        detach(disconnect);
+        boolean landscape = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(disconnect, new LinearLayout.LayoutParams(-2, dp(48)));
+
+        pad = column();
+        pad.addView(row(null, key("▲", "Up", "up"), null), rowParams(landscape));
+        pad.addView(row(key("◀", "Left", "left"), key("OK", "OK", "ok"), key("▶", "Right", "right")),
+                rowParams(landscape));
+        pad.addView(row(null, key("▼", "Down", "down"), null), rowParams(landscape));
+        pad.addView(row(key("Back", "Back", "back"), key("Home", "Home", "home"),
+                key("⏯", "Play or pause", "play_pause")), rowParams(landscape));
+        pad.addView(row(volume("Vol −", "Volume down", -1), volume("Vol +", "Volume up", 1)),
+                rowParams(landscape));
+        enable(pad, online);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setPadding(dp(8), dp(8), dp(8), dp(8));
+        if (landscape) {
+            root.setOrientation(LinearLayout.HORIZONTAL);
+            root.addView(screen, new LinearLayout.LayoutParams(0, -1, 3));
+            LinearLayout side = column();
+            side.setPadding(dp(8), 0, 0, 0);
+            side.addView(header);
+            side.addView(message);
+            side.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
+            root.addView(side, new LinearLayout.LayoutParams(0, -1, 2));
+        } else {
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.addView(header);
+            root.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
+            root.addView(message);
+            root.addView(pad);
+        }
+        setContentView(root);
+    }
+
+    private static void detach(View view) {
+        if (view.getParent() != null) {
+            ((android.view.ViewGroup) view.getParent()).removeView(view);
+        }
+    }
+
+    private LinearLayout.LayoutParams rowParams(boolean landscape) {
+        // Landscape shares the height; portrait uses fixed, large rows.
+        return landscape ? new LinearLayout.LayoutParams(-1, 0, 1)
+                : new LinearLayout.LayoutParams(-1, dp(64));
+    }
+
+    private LinearLayout row(View... cells) {
+        LinearLayout row = new LinearLayout(this);
+        for (View cell : cells) {
+            row.addView(cell == null ? new View(this) : cell, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        return row;
+    }
+
+    private Button key(String label, String description, String key) {
+        return command(label, description, "key", "key", key);
+    }
+
+    private Button volume(String label, String description, int delta) {
+        return command(label, description, "volume", "delta", delta);
+    }
+
+    private Button command(String label, String description, String cmd, String param, Object value) {
+        return button(label, description, v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            try {
+                send(description, new JSONObject().put("cmd", cmd).put(param, value));
+            } catch (JSONException ignored) {
+            }
+        });
+    }
+
+    private void send(String label, JSONObject command) {
+        if (session != null) session.send(label, command);
+    }
+
+    private Button button(String label, String description, View.OnClickListener click) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setContentDescription(description);
+        button.setAllCaps(false);
+        button.setTextSize(20);
+        button.setPadding(dp(4), 0, dp(4), 0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setOnClickListener(click);
+        return button;
+    }
+
+    private LinearLayout column() {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        return column;
+    }
+
+    private TextView text(String value, int sp) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(sp);
+        view.setPadding(dp(4), dp(4), dp(4), dp(4));
+        return view;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

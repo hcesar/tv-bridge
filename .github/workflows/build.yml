@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - "app/**"
+      - "remote/**"
       - "tools/**"
       - ".github/workflows/build.yml"
   pull_request:
     paths:
       - "app/**"
+      - "remote/**"
       - "tools/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
@@ -52,4 +54,14 @@ jobs:
         with:
           name: tv-bridge-apk
           path: app/tv-bridge.apk
+          if-no-files-found: error
+
+      - name: Build remote control APK
+        run: bash remote/build.sh
+
+      - name: Upload remote control APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv-remote-apk
+          path: remote/tv-remote.apk
           if-no-files-found: error

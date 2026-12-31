@@ -1,0 +1,234 @@
+package com.henrique.tvremote;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * One worker thread does all the talking to the relay, one request at a time,
+ * so requests never pile up. User commands go first; otherwise a screenshot is
+ * requested every 2 seconds (a slow one makes the next cycles be skipped).
+ *
+ * Single use: start() once, stop() once. No Android classes here.
+ */
+final class Session implements Runnable {
+    enum State { CONNECTING, ONLINE, OFFLINE, NOT_RESPONDING, ERROR }
+
+    /** Called on the worker thread. */
+    interface Listener {
+        void onState(State state, String detail);
+
+        void onScreenshot(String jpegBase64);
+
+        void onMessage(String message);
+    }
+
+    private static final long SHOT_PERIOD_MS = 2000;
+    private static final int RESULT_TIMEOUT_S = 10;
+    private static final long ABANDON_SHOT_MS = 30000;
+    private static final long STALE_INPUT_MS = 5000;
+
+    private static final class Input {
+        final String label;
+        final JSONObject command;
+        final long at = System.currentTimeMillis();
+
+        Input(String label, JSONObject command) {
+            this.label = label;
+            this.command = command;
+        }
+    }
+
+    private final RelayClient relay;
+    private final Listener listener;
+    private final LinkedBlockingQueue<Input> inputs = new LinkedBlockingQueue<>(4);
+    /** Screenshot ids whose (large) stored result still has to be overwritten. */
+    private final List<String> spent = new ArrayList<>();
+    private final String idPrefix = "rc-" + Long.toString(System.currentTimeMillis(), 36)
+            + "-" + Integer.toString(new SecureRandom().nextInt(1 << 30), 36) + "-";
+    private final Thread thread = new Thread(this, "tvremote-session");
+    private int counter;
+    private String pendingShot;
+    private long pendingSince;
+    private volatile State state = State.CONNECTING;
+    private volatile boolean stopped;
+
+    Session(Pairing pairing, Listener listener) {
+        this.relay = new RelayClient(pairing);
+        this.listener = listener;
+    }
+
+    void start() {
+        thread.start();
+    }
+
+    void stop() {
+        stopped = true;
+        // Wakes an idle worker; a request already in flight just finishes.
+        thread.interrupt();
+    }
+
+    /** Queues a user command. Ignored while the TV is not online, so nothing runs late. */
+    void send(String label, JSONObject command) {
+        if (state == State.ONLINE && !stopped) inputs.offer(new Input(label, command));
+    }
+
+    @Override
+    public void run() {
+        set(State.CONNECTING, "");
+        long nextShot = System.currentTimeMillis();
+        while (!stopped) {
+            long pause = 0;
+            try {
+                Input input = inputs.poll(
+                        Math.max(0, nextShot - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+                if (stopped) break;
+                if (input != null) {
+                    if (state == State.ONLINE
+                            && System.currentTimeMillis() - input.at < STALE_INPUT_MS) {
+                        execute(input);
+                    }
+                    continue;
+                }
+                screenshotCycle();
+            } catch (InterruptedException e) {
+                break;
+            } catch (RelayClient.HttpError e) {
+                pause = 3000;
+                if (e.code == 401) set(State.ERROR, "Pairing code rejected. Pair again.");
+                else if (e.code == 404) set(State.ERROR, "Pairing not found. Open TV Bridge on the TV or pair again.");
+                else set(State.ERROR, "Relay error (HTTP " + e.code + ")");
+            } catch (IOException e) {
+                set(State.ERROR, "Network error. Check your connection.");
+            } catch (JSONException e) {
+                set(State.ERROR, "Unexpected answer from the relay");
+            }
+            // Keep the 2 s grid; cycles that were missed are skipped, not replayed.
+            long now = System.currentTimeMillis();
+            while (nextShot <= now) nextShot += SHOT_PERIOD_MS;
+            nextShot += pause;
+        }
+        cleanUp();
+    }
+
+    private void screenshotCycle() throws IOException, JSONException {
+        if (pendingShot == null) {
+            // Never queue commands for a sleeping TV: ask first.
+            if (state != State.ONLINE && !relay.status().optBoolean("deviceOnline")) {
+                set(State.OFFLINE, "");
+                return;
+            }
+            String id = nextId();
+            JSONArray batch = tombstones();
+            batch.put(new JSONObject().put("id", id).put("cmd", "screenshot").put("maxWidth", 960));
+            JSONObject answer = relay.send(batch);
+            spent.clear();
+            pendingShot = id;
+            pendingSince = System.currentTimeMillis();
+            if (!answer.optBoolean("deviceOnline")) set(State.OFFLINE, "");
+        }
+        JSONObject result = await(pendingShot,
+                state == State.OFFLINE || state == State.NOT_RESPONDING ? 0 : RESULT_TIMEOUT_S);
+        if (result == null) {
+            if (stopped) return;
+            if (state != State.OFFLINE) {
+                set(relay.status().optBoolean("deviceOnline") ? State.NOT_RESPONDING : State.OFFLINE, "");
+            }
+            if (System.currentTimeMillis() - pendingSince > ABANDON_SHOT_MS) {
+                spent.add(pendingShot);
+                pendingShot = null;
+            }
+            return;
+        }
+        spent.add(pendingShot);
+        pendingShot = null;
+        if (stopped) return;
+        if (result.optBoolean("ok")) {
+            set(State.ONLINE, "");
+            JSONObject data = result.optJSONObject("data");
+            String jpeg = data == null ? "" : data.optString("base64");
+            if (!jpeg.isEmpty()) listener.onScreenshot(jpeg);
+        } else {
+            // The TV answered, so it is online; some screens refuse capture.
+            set(State.ONLINE, "Screenshot unavailable (protected video or accessibility off)");
+        }
+    }
+
+    private void execute(Input input) throws IOException, JSONException {
+        String id = nextId();
+        JSONObject command = new JSONObject(input.command.toString()).put("id", id);
+        if (!relay.send(new JSONArray().put(command)).optBoolean("deviceOnline")) {
+            set(State.OFFLINE, "");
+            inputs.clear();
+            return;
+        }
+        JSONObject result = await(id, RESULT_TIMEOUT_S);
+        if (stopped) return;
+        if (result == null) {
+            set(State.NOT_RESPONDING, "");
+            inputs.clear();
+            listener.onMessage(input.label + ": not confirmed by the TV");
+        } else if (!result.optBoolean("ok")) {
+            listener.onMessage(input.label + " failed on the TV");
+        } else {
+            JSONObject data = result.optJSONObject("data");
+            boolean volume = data != null && data.has("level") && data.has("max");
+            listener.onMessage(volume
+                    ? "Volume " + data.optInt("level") + " / " + data.optInt("max")
+                    : input.label);
+        }
+    }
+
+    /** Waits for one result; null on timeout. */
+    private JSONObject await(String id, int seconds) throws IOException, JSONException {
+        long deadline = System.currentTimeMillis() + seconds * 1000L;
+        do {
+            int wait = (int) Math.max(0, (deadline - System.currentTimeMillis() + 999) / 1000);
+            JSONObject results = relay.results(id, wait).optJSONObject("results");
+            JSONObject result = results == null ? null : results.optJSONObject(id);
+            if (result != null) return result;
+        } while (!stopped && System.currentTimeMillis() < deadline);
+        return null;
+    }
+
+    /**
+     * The relay keeps every result for 10 minutes inside one size-limited
+     * storage value, so a screenshot every 2 s would overflow it. Running a
+     * no-op under an already-read screenshot id replaces the image with a few
+     * bytes.
+     */
+    private JSONArray tombstones() throws JSONException {
+        JSONArray batch = new JSONArray();
+        for (String id : spent) {
+            batch.put(new JSONObject().put("id", id).put("cmd", "wait").put("ms", 0));
+        }
+        return batch;
+    }
+
+    private void cleanUp() {
+        if (pendingShot != null) spent.add(pendingShot);
+        if (spent.isEmpty() || state != State.ONLINE) return;
+        Thread.interrupted();
+        try {
+            relay.send(tombstones());
+        } catch (IOException | JSONException ignored) {
+            // Best effort: the relay expires the result anyway.
+        }
+    }
+
+    private String nextId() {
+        return idPrefix + (++counter);
+    }
+
+    private void set(State next, String detail) {
+        state = next;
+        if (!stopped) listener.onState(next, detail);
+    }
+}
