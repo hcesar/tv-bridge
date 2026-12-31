@@ -1,0 +1,9 @@
+{
+  "name": "prime-busca",
+  "description": "Open Prime Video and show its landing screen. Find Search manually with the D-pad and screenshots, then confirm an empty query and focus on A before running prime-search-play.",
+  "steps": [
+    {"cmd":"open_app","app":"prime"},
+    {"cmd":"wait_for","package":"prime","screenStable":true,"timeoutMs":30000},
+    {"cmd":"screenshot"}
+  ]
+}

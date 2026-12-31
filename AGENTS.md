@@ -93,7 +93,7 @@ For an empty tree, try `screenStable: true` and verify the menu with a screensho
 Loop: `state` → `read_screen` → act → `read_screen` again. Never act
 blind twice in a row.
 
-Commands: `ensure_text`, `probe_intents`, `state`, `read_screen` (`maxNodes` ≤ 900), `read_windows`,
+Commands: `type_prime_grid`, `ensure_text`, `probe_intents`, `state`, `read_screen` (`maxNodes` ≤ 900), `read_windows`,
 `screenshot`, `open_app` (allowlist: `max`, `netflix`, `youtube`,
 `prime`, `disney`, `globoplay`, `tvbridge`), `open_url` (allowlisted
 streaming domains only, optional `app` to pin the package),
@@ -107,7 +107,7 @@ string such as `1234`; see below), `volume`
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
 `resume_continue_watching` for Max.
 
-To type anything (a search, a name, an e-mail) use one command, not
+Except for the Prime grid below, to type anything (a search, a name, an e-mail) use one command, not
 `set_text` or manual `type_keyboard`:
 `{"cmd":"type_text","text":"Coração Valente"}` (optional `submit`, `append`,
 `clear`, max 200 characters). It picks, in order: the accessibility input method
@@ -141,13 +141,20 @@ nonempty fields by default. With `cleared: "skippedUnreadable"`, old text
 may remain. `clear: true` restores blind clearing (up to 40 backspaces),
 which may exit search. `append: true` or `clear: false` always preserves text.
 
-**Prime Video** exposes an almost empty tree: open its search (check with
-`screenshot`), then `type_text`. With ADB paired expect `via: "keyEvents"`, `verified: false`,
-and confirm with `screenshot`. Without ADB pairing it works only if Prime has an
-editor for the input method (not yet tested on a device); otherwise the error
-says so. Leave `clear` unset to avoid blind deletes.
-If an app ignores key events but shows a keyboard, send `"keyEvents": false`.
-`{"cmd":"key","key":"a"}` (also `space`, `delete`, `enter`) sends one key, ADB only.
+**Prime Video (1.18+)** on the Xiaomi ignores text key events and exposes
+neither a readable tree nor an IME editor. Run `prime-busca` to open Prime,
+inspect its screenshot, then navigate to Search one key and screenshot at
+a time. Only after confirming an empty field and focus on A, run
+`{"cmd":"run_shortcut","name":"prime-search-play","params":{"query":"todo mundo odeia o chris"}}`.
+It stops at a results screenshot. Check the query and title visually.
+Never assume inclusion or press a payment control.
+
+Direct use: `{"cmd":"type_prime_grid","text":"Chris","start":"a"}`.
+D-pad and OK assume six columns, no wrap and focus retained after OK.
+The final row is provisionally 7890, space, delete (JSON `\b`). Clear
+is unmapped. Verify wide keys on the device. Package checks cannot confirm
+Search. Check `normalized`, `skipped` and a screenshot before continuing
+from the predicted `finalKey`. Never retry automatically.
 
 Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
 `{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is

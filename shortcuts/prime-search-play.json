@@ -1,0 +1,10 @@
+{
+  "name": "prime-search-play",
+  "description": "Start only after prime-busca and visual confirmation of Prime Search with an empty field and focus on A. Type {{query}} and stop at the results screenshot. Check the text and title manually. An empty tree cannot verify Included with Prime, so no result or playback button is pressed.",
+  "steps": [
+    {"cmd":"wait_for","package":"prime","screenStable":true,"timeoutMs":15000},
+    {"cmd":"type_prime_grid","text":"{{query}}"},
+    {"cmd":"wait_for","package":"prime","screenStable":true,"timeoutMs":30000},
+    {"cmd":"screenshot"}
+  ]
+}

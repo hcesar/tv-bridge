@@ -11,9 +11,11 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 javac -encoding UTF-8 -d "$OUT" app/src/com/henrique/tvbridge/TextTyper.java \
+  app/src/com/henrique/tvbridge/PrimeGrid.java tools/texttest/com/henrique/tvbridge/PrimeGridTest.java \
   app/src/com/henrique/tvbridge/KeyMap.java app/src/com/henrique/tvbridge/ShortcutParams.java \
   app/src/com/henrique/tvbridge/IdLedger.java app/src/com/henrique/tvbridge/MediaPick.java \
   tools/texttest/com/henrique/tvbridge/TextTyperTest.java \
   tools/texttest/com/henrique/tvbridge/CommandHelpersTest.java
 java -cp "$OUT" com.henrique.tvbridge.TextTyperTest
 java -cp "$OUT" com.henrique.tvbridge.CommandHelpersTest
+java -cp "$OUT" com.henrique.tvbridge.PrimeGridTest

@@ -47,7 +47,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.17";
+    public static final String VERSION = "1.18";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -71,7 +71,7 @@ public final class CommandExecutor {
     /** Commands that act on the screen; a batch with one of them is an automation. */
     private static final Set<String> ACTING = new HashSet<>(Arrays.asList(
             "open_app", "open_url", "click_text", "click_xy", "swipe", "click_focused",
-            "set_text", "type_keyboard", "type_text", "ensure_text", "key", "media",
+            "set_text", "type_keyboard", "type_text", "type_prime_grid", "ensure_text", "key", "media",
             "shortcut", "run_shortcut"));
 
     /**
@@ -240,7 +240,7 @@ public final class CommandExecutor {
         String key = "key".equals(name) ? cmd.optString("key", "").toLowerCase(Locale.ROOT) : "";
         boolean semantic = name.equals("click_text") || name.equals("click_focused")
                 || name.equals("ensure_text") || name.equals("set_text")
-                || name.equals("type_keyboard");
+                || name.equals("type_keyboard") || name.equals("type_prime_grid");
         boolean explicit = name.equals("click_xy") || name.equals("type_text")
                 || key.matches("ok|[0-9]+|[a-z]|space|delete|enter");
         if (!semantic && !explicit) return null;
@@ -288,6 +288,7 @@ public final class CommandExecutor {
             case "click_focused": return clickFocused(cmd);
             case "set_text": return setText(cmd);
             case "type_keyboard": return typeKeyboard(cmd);
+            case "type_prime_grid": return typePrimeGrid(cmd, depth);
             case "type_text": return typeText(cmd);
             case "key": return key(cmd);
             case "volume": return volume(context, cmd);
@@ -838,6 +839,29 @@ public final class CommandExecutor {
         return new JSONObject(TextTyper.ensure(new TvTextScreen(requireService()),
                 text instanceof String ? (String) text : null,
                 cmd.optBoolean("submit", false), cmd.optBoolean("keyEvents", true)));
+    }
+
+    private static JSONObject typePrimeGrid(JSONObject cmd, int depth) throws Exception {
+        TvAccessibilityService svc = requireService();
+        PrimeGrid plan = new PrimeGrid(cmd.getString("text"), cmd.optString("start", "a"));
+        List<String> packages = Arrays.asList(APPS.get("prime"));
+        if (!packages.contains(foreground()))
+            throw new Exception("Open Prime Video search and check the grid focus with a screenshot first");
+        for (String direction : plan.keys) {
+            Abort.check();
+            if (!packages.contains(foreground()))
+                throw new Exception("Prime Video lost foreground. Check search and focus before continuing");
+            if ("ok".equals(direction)) guard(cmd, depth);
+            // Apply the shortcut purchase guard even for a standalone grid command.
+            key(new JSONObject().put("key", direction).put(IN_SHORTCUT, true));
+            Abort.sleep(120);
+        }
+        return new JSONObject().put("via", "primeGrid").put("verified", false)
+                .put("chars", plan.typed).put("deletes", plan.deletes)
+                .put("presses", plan.keys.size()).put("finalKey", plan.finalKey())
+                .put("row", plan.row).put("column", plan.column)
+                .put("normalized", new JSONArray(plan.normalized))
+                .put("skipped", new JSONArray(plan.skipped)).put("skippedCount", plan.skipped.size());
     }
 
     private static JSONObject key(JSONObject cmd) throws Exception {
@@ -1519,7 +1543,7 @@ public final class CommandExecutor {
 
     private static boolean isTyping(JSONObject step) {
         String cmd = step.optString("cmd");
-        return cmd.equals("type_text") || cmd.equals("ensure_text") || cmd.equals("set_text")
+        return cmd.equals("type_prime_grid") || cmd.equals("type_text") || cmd.equals("ensure_text") || cmd.equals("set_text")
                 || cmd.equals("type_keyboard") || !typedDigits(step).isEmpty()
                 || cmd.equals("key") && step.optString("key").toLowerCase(Locale.ROOT)
                         .matches(TYPING_KEYS);
@@ -1535,7 +1559,7 @@ public final class CommandExecutor {
         JSONObject data = result.optJSONObject("data");
         if (data == null) return;
         for (String key : new String[]{"typed", "fieldText", "normalized", "skipped",
-                "focusedLabel", "satisfied"}) {
+                "focusedLabel", "satisfied", "finalKey", "row", "column"}) {
             data.remove(key);
         }
     }

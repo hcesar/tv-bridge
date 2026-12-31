@@ -28,7 +28,7 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
   (allowlisted streaming apps), `open_url` (allowlisted streaming
   domains), `click_text`, `click_focused`, `click_xy`, `type_text`, `ensure_text`,
-  `probe_intents`, `type_keyboard`, `key`
+  `probe_intents`, `type_keyboard`, `type_prime_grid`, `key`
   (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
   `wait_for`, `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
@@ -84,7 +84,7 @@ parameter stays as written.
 ### Control and screenshots
 
 With TV Bridge 1.7 and the updated relay, batches containing keys, volume,
-media, `type_text`, `ensure_text` (needs the 1.17 relay) or clicks go ahead of pending screenshots and state reads. Controls
+media, `type_prime_grid` (1.18 relay), `type_text`, `ensure_text` (needs the 1.17 relay) or clicks go ahead of pending screenshots and state reads. Controls
 remain FIFO. Each POST is a batch that stops at its first error. A standalone
 screenshot can run alongside controls. The first result reports relay and
 device queue time (`relayQueueMs`, `tvQueueMs`) separately from command `ms`.
@@ -159,7 +159,7 @@ as before.
   or its `expect` fails. If the command worked and the condition holds by the
   time of the retry, the command is not repeated. A retry does repeat the
   action, so use it only where twice is harmless. It is refused on `type_text`,
-  `type_keyboard` and typing keys (digits, letters, delete, enter): use
+  `type_prime_grid`, `type_keyboard` and typing keys (digits, letters, delete, enter): use
   `ensure_text`.
 - `onFail`: `"stop"` (default) ends the shortcut; `"continue"` records the
   failure and runs the next step. The run still returns `ok: true`, with
@@ -217,7 +217,7 @@ Automation does not cross these on its own. The result is `ok: false`,
 | Where | Profile, PIN, login | Purchase screen |
 | --- | --- | --- |
 | Every click, `key ok`, typing and digit step of a shortcut, and the end of a shortcut; the built-in Max automation | blocked | blocked |
-| Standalone `click_text`, `click_focused`, `ensure_text`, `set_text`, `type_keyboard` | blocked unless `userConfirmed: true` | blocked |
+| Standalone `click_text`, `click_focused`, `ensure_text`, `set_text`, `type_keyboard`, `type_prime_grid` | blocked unless `userConfirmed: true` | blocked |
 | Standalone `click_xy`, `key` (OK, digits, letters), `type_text` | runs, result carries `needsUser` | runs, result carries `needsUser` |
 
 The last row is how a person drives the TV from TV Remote, so it is not
@@ -278,6 +278,65 @@ ids. `declaredWithoutDefault` marks a filter an implicit start would not reach.
 let an app list all of another's. A link that resolves is a candidate: the app
 may still ignore it, so confirm with `open_url` and a screen read.
 
+### Prime Video search with `type_prime_grid` (1.18+)
+
+On the tested Xiaomi, Prime exposes an empty tree, ignores keyboard text
+events and offers no input method editor. Use accessibility D-pad and OK.
+**Check the search grid and focus visually before typing.** The bridge
+checks the foreground package before every press. It cannot recognize
+Search, a missed move or a purchase prompt in an empty tree.
+
+Import both JSON files from `shortcuts/` as entries in `import_shortcuts.shortcuts`.
+
+1. Run `prime-busca` to open Prime and inspect its screenshot. There is no
+   verified search link or fixed route from the landing screen. Navigate to
+   Search with the remote or one D-pad command per screenshot. Confirm an
+   empty query and focus on A. Stop on a profile, login, PIN or purchase.
+2. Run the following shortcut **once** from that screen.
+
+```json
+{"cmd":"run_shortcut","name":"prime-search-play","params":{"query":"todo mundo odeia o chris"}}
+```
+
+It waits for stable frames before and after typing and stops at the results
+screenshot. Check the actual query and matching title. Stability alone
+cannot confirm results. No result or playback action is selected because
+the tree cannot establish which item matches or whether it is included
+with Prime. Never rent, buy or subscribe.
+
+For direct use, choose one command from a visually confirmed starting key.
+
+```json
+{"cmd":"type_prime_grid","text":"Todo mundo odeia o Chris"}
+{"cmd":"type_prime_grid","start":"s","text":"\b"}
+```
+
+`text` takes 1–200 code points. It appends at the cursor without clearing
+or submitting. Use a literal space for space and JSON `\b` for one delete.
+`start` defaults to `a` and accepts one exact grid character.
+
+```text
+abcdef
+ghijkl
+mnopqr
+stuvwx
+yzáãçé
+123456
+7890[space][delete]
+```
+
+The last two cells are provisional. Wide keys and Clear need device
+verification. Clear has no mapping. Each move takes a shortest Manhattan
+path without wrap, assuming OK leaves focus in place. NFC text is lowercased,
+keeping á, ã, ç and é and falling back to base letters for other decomposable
+Latin accents. Unsupported characters send no presses.
+
+Direct results report `via: "primeGrid"`, `verified: false`, predicted
+`finalKey`, zero-based `row` and `column`, `chars`, `deletes`, total `presses`,
+`normalized`, `skipped` and `skippedCount`. Never retry blindly after an
+interruption. Check a fresh screenshot first. Shortcut screenshots show
+the query even when the text fields in step results are redacted.
+
 ### `type_text`: send a whole text
 
 `{"cmd":"type_text","text":"Coração Valente","submit":false,"append":false}`
@@ -287,8 +346,8 @@ AI agents both use it. The route is, in order:
 
 1. **Input method** (1.15+, `via: "inputMethod"`), when a text field is focused in
    the accessibility tree. See [below](#input-method). Android 13+, no ADB.
-2. **Key events** (1.11+, `via: "keyEvents"`), as from a physical keyboard. Works
-   where the app exposes nothing to accessibility (Prime Video). **Requires
+2. **Key events** (1.11+, `via: "keyEvents"`), as from a physical keyboard. Some apps
+   ignore these even when delivery succeeds. **Requires
    [ADB pairing](#automatic-unblock-over-adb) and Network debugging on.**
 3. **Input method again**, if step 1 did not apply (an editor, but no focused
    field in the tree) and key events typed nothing.
@@ -318,8 +377,7 @@ input focus, or when the editor takes raw keys only (`TYPE_NULL`).
 **Why it goes before key events only sometimes.** A focused field in the tree
 lets TV Bridge check the result, and the input method is then the better route.
 With nothing readable there, a commit that the app ignores may look the same as
-one that worked. Key events, already known to work in such a case (Prime Video),
-keep priority, so paired TVs behave there as before.
+one that worked. Key events keep priority, so paired TVs behave there as before.
 
 **Never twice.** The commit has no answer, so TV Bridge reads the editor and the
 field back (twice if needed):
