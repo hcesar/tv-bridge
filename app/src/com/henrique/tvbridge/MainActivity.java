@@ -81,8 +81,11 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
         left.addView(button("Acesso a notificações", v ->
                 startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
+        left.addView(button("Verificar atualização", v ->
+                Updater.checkAndInstall(this, msg -> runOnUiThread(() ->
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()))));
 
-        TextView version = text("Versão 1.1", 13, 0xFF7FA3B0, false);
+        TextView version = text("Versão 1.2", 13, 0xFF7FA3B0, false);
         version.setPadding(0, dp(18), 0, 0);
         left.addView(version);
 
