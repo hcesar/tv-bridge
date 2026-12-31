@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,7 +48,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.18";
+    public static final String VERSION = "1.19";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -67,12 +68,13 @@ public final class CommandExecutor {
     private static final Set<String> READ_ONLY = new HashSet<>(Arrays.asList(
             "state", "read_screen", "read_windows", "screenshot", "probe_intents",
             "save_shortcut", "list_shortcuts", "delete_shortcut", "export_shortcuts",
-            "import_shortcuts"));
+            "import_shortcuts", "save_keyboard", "list_keyboards", "delete_keyboard",
+            "export_keyboards", "import_keyboards"));
     /** Commands that act on the screen; a batch with one of them is an automation. */
     private static final Set<String> ACTING = new HashSet<>(Arrays.asList(
             "open_app", "open_url", "click_text", "click_xy", "swipe", "click_focused",
             "set_text", "type_keyboard", "type_text", "type_prime_grid", "ensure_text", "key", "media",
-            "shortcut", "run_shortcut"));
+            "shortcut", "run_shortcut", "type_on_keyboard"));
 
     /**
      * Executa a lista em sequência. Depois do primeiro erro os demais voltam com
@@ -240,7 +242,8 @@ public final class CommandExecutor {
         String key = "key".equals(name) ? cmd.optString("key", "").toLowerCase(Locale.ROOT) : "";
         boolean semantic = name.equals("click_text") || name.equals("click_focused")
                 || name.equals("ensure_text") || name.equals("set_text")
-                || name.equals("type_keyboard") || name.equals("type_prime_grid");
+                || name.equals("type_keyboard") || name.equals("type_prime_grid")
+                || name.equals("type_on_keyboard");
         boolean explicit = name.equals("click_xy") || name.equals("type_text")
                 || key.matches("ok|[0-9]+|[a-z]|space|delete|enter");
         if (!semantic && !explicit) return null;
@@ -309,6 +312,12 @@ public final class CommandExecutor {
             case "delete_shortcut": return deleteShortcut(context, cmd);
             case "export_shortcuts": return listShortcuts(context);
             case "import_shortcuts": return importShortcuts(context, cmd);
+            case "save_keyboard": return saveKeyboard(context, cmd);
+            case "list_keyboards": return listKeyboards(context);
+            case "export_keyboards": return listKeyboards(context);
+            case "import_keyboards": return importKeyboards(context, cmd);
+            case "delete_keyboard": return deleteKeyboard(context, cmd);
+            case "type_on_keyboard": return typeOnKeyboard(context, cmd);
             default: throw new Exception("comando desconhecido: " + name);
         }
     }
@@ -336,6 +345,9 @@ public final class CommandExecutor {
         JSONArray shortcuts = new JSONArray();
         for (String shortcutName : shortcutNames(context)) shortcuts.put(shortcutName);
         data.put("shortcuts", shortcuts);
+        JSONArray keyboards = new JSONArray();
+        for (String keyboardName : keyboardNames(context)) keyboards.put(keyboardName);
+        data.put("keyboards", keyboards);
         JSONArray apps = new JSONArray();
         for (String app : APPS.keySet()) apps.put(app);
         data.put("apps", apps);
@@ -1354,8 +1366,11 @@ public final class CommandExecutor {
         for (int i = 0; i < steps.length(); i++) {
             JSONObject step = steps.optJSONObject(i);
             String stepCmd = step == null ? "" : step.optString("cmd", "");
+            // Keyboard registrations are not steps; typing on one is.
             if (stepCmd.isEmpty() || stepCmd.equals("save_shortcut")
-                    || stepCmd.equals("delete_shortcut") || stepCmd.equals("run_shortcut")) {
+                    || stepCmd.equals("delete_shortcut") || stepCmd.equals("run_shortcut")
+                    || stepCmd.equals("save_keyboard") || stepCmd.equals("delete_keyboard")
+                    || stepCmd.equals("import_keyboards")) {
                 throw new Exception("passo inválido no atalho: " + stepCmd);
             }
             checkStep(step, i);
@@ -1543,8 +1558,9 @@ public final class CommandExecutor {
 
     private static boolean isTyping(JSONObject step) {
         String cmd = step.optString("cmd");
-        return cmd.equals("type_prime_grid") || cmd.equals("type_text") || cmd.equals("ensure_text") || cmd.equals("set_text")
-                || cmd.equals("type_keyboard") || !typedDigits(step).isEmpty()
+        return cmd.equals("type_prime_grid") || cmd.equals("type_text") || cmd.equals("ensure_text")
+                || cmd.equals("set_text") || cmd.equals("type_keyboard")
+                || cmd.equals("type_on_keyboard") || !typedDigits(step).isEmpty()
                 || cmd.equals("key") && step.optString("key").toLowerCase(Locale.ROOT)
                         .matches(TYPING_KEYS);
     }
@@ -1613,6 +1629,359 @@ public final class CommandExecutor {
         }
         shortcutPrefs(context).edit().remove(name).apply();
         return new JSONObject().put("deleted", name);
+    }
+
+    // ---------- blind keyboards ----------
+
+    private static SharedPreferences keyboardPrefs(Context context) {
+        return context.getSharedPreferences("keyboards", Context.MODE_PRIVATE);
+    }
+
+    private static List<String> keyboardNames(Context context) {
+        List<String> names = new ArrayList<>(keyboardPrefs(context).getAll().keySet());
+        java.util.Collections.sort(names);
+        return names;
+    }
+
+    /** A keyboard as the agent sent it, validated; version/updatedAt only when it carried them. */
+    private static final class KeyboardSpec {
+        String name;
+        String app;
+        String pkg;
+        JSONArray rows;
+        int cursorRow, cursorCol;
+        boolean wrapX, wrapY;
+        String source = "";
+        String notes = "";
+        int version;        // 0: not given
+        String updatedAt;   // null: not given
+    }
+
+    private static final java.util.regex.Pattern KEYBOARD_NAME =
+            java.util.regex.Pattern.compile("[a-z0-9][a-z0-9_-]{0,39}");
+    private static final java.util.regex.Pattern PACKAGE_NAME =
+            java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
+
+    private static String keyboardText(JSONObject src, String field, int max) throws Exception {
+        if (!src.has(field) || src.isNull(field)) return "";
+        Object value = src.get(field);
+        if (!(value instanceof String)) throw new Exception(field + " must be a string");
+        if (((String) value).length() > max) {
+            throw new Exception(field + " too long (max " + max + " characters)");
+        }
+        return (String) value;
+    }
+
+    /** Reads flat fields or the same under "keyboard"; throws a clear error when invalid. */
+    private static KeyboardSpec parseKeyboard(JSONObject cmd) throws Exception {
+        JSONObject nested = cmd.optJSONObject("keyboard");
+        JSONObject src = nested != null ? nested : cmd;
+        KeyboardSpec spec = new KeyboardSpec();
+        Object rawName = src.has("name") ? src.get("name") : cmd.opt("name");
+        spec.name = rawName instanceof String ? ((String) rawName).trim().toLowerCase(Locale.ROOT) : "";
+        if (!KEYBOARD_NAME.matcher(spec.name).matches()) {
+            throw new Exception("keyboard name must be a simple slug: lowercase letters, digits,"
+                    + " '-' and '_', up to 40 characters (e.g. prime-video)");
+        }
+        // app: an allowlisted alias; package: a package name. Either field may carry either.
+        for (String field : new String[]{"app", "package"}) {
+            if (!src.has(field) || src.isNull(field)) continue;
+            Object value = src.get(field);
+            String raw = value instanceof String ? ((String) value).trim() : "";
+            if (raw.isEmpty()) throw new Exception(field + " must be a non-empty string");
+            String alias = raw.toLowerCase(Locale.ROOT);
+            if (APPS.containsKey(alias)) {
+                spec.app = alias;
+            } else if (PACKAGE_NAME.matcher(raw).matches()) {
+                spec.pkg = raw;
+            } else {
+                throw new Exception(field + " is neither an app alias (" + APPS.keySet()
+                        + ") nor a package name: " + raw);
+            }
+        }
+        if (spec.pkg == null && spec.app != null) spec.pkg = APPS.get(spec.app)[0];
+        spec.rows = src.optJSONArray("rows");
+        if (spec.rows == null) throw new Exception("rows must be a list of rows of key labels");
+        List<List<String>> grid = new ArrayList<>();
+        for (int r = 0; r < spec.rows.length(); r++) {
+            JSONArray row = spec.rows.optJSONArray(r);
+            if (row == null) throw new Exception("row " + r + " must be a list of labels");
+            List<String> cells = new ArrayList<>();
+            for (int c = 0; c < row.length(); c++) {
+                Object cell = row.isNull(c) ? null : row.get(c);
+                if (cell != null && !(cell instanceof String)) {
+                    throw new Exception("label at row " + r + " col " + c
+                            + " must be a string (use \"\" or null for a hole)");
+                }
+                cells.add((String) cell);
+            }
+            grid.add(cells);
+        }
+        int[] cursor = parseCursor(src.opt("cursor"), "cursor");
+        spec.cursorRow = cursor[0];
+        spec.cursorCol = cursor[1];
+        JSONObject wrap = src.optJSONObject("wrap");
+        spec.wrapX = wrap != null ? wrap.optBoolean("x", false) : src.optBoolean("wrapX", false);
+        spec.wrapY = wrap != null ? wrap.optBoolean("y", false) : src.optBoolean("wrapY", false);
+        try {
+            BlindKeyboard.create(grid, spec.cursorRow, spec.cursorCol, spec.wrapX, spec.wrapY);
+        } catch (IllegalArgumentException e) {
+            throw new Exception("keyboard " + spec.name + ": " + e.getMessage());
+        }
+        spec.source = keyboardText(src, "source", 200);
+        spec.notes = keyboardText(src, "notes", 1000);
+        if (src.has("version") && !src.isNull("version")) {
+            Object value = src.get("version");
+            if (!(value instanceof Integer || value instanceof Long)
+                    || ((Number) value).longValue() < 1 || ((Number) value).longValue() > 1000000) {
+                throw new Exception("version must be a positive integer");
+            }
+            spec.version = ((Number) value).intValue();
+        }
+        if (src.has("updatedAt") && !src.isNull("updatedAt")) {
+            spec.updatedAt = keyboardText(src, "updatedAt", 40);
+        }
+        return spec;
+    }
+
+    /** {row,col} or [row,col]. */
+    private static int[] parseCursor(Object value, String field) throws Exception {
+        if (value instanceof JSONObject) {
+            JSONObject o = (JSONObject) value;
+            if (o.opt("row") instanceof Integer && o.opt("col") instanceof Integer) {
+                return new int[]{o.getInt("row"), o.getInt("col")};
+            }
+        } else if (value instanceof JSONArray) {
+            JSONArray a = (JSONArray) value;
+            if (a.length() == 2 && a.opt(0) instanceof Integer && a.opt(1) instanceof Integer) {
+                return new int[]{a.getInt(0), a.getInt(1)};
+            }
+        }
+        throw new Exception(field + " must be {row, col} or [row, col] (integers, from 0)");
+    }
+
+    private static BlindKeyboard buildKeyboard(JSONObject stored, int row, int col) {
+        JSONArray rows = stored.optJSONArray("rows");
+        List<List<String>> grid = new ArrayList<>();
+        for (int r = 0; r < rows.length(); r++) {
+            JSONArray line = rows.optJSONArray(r);
+            List<String> cells = new ArrayList<>();
+            for (int c = 0; c < line.length(); c++) cells.add(line.isNull(c) ? null : line.optString(c));
+            grid.add(cells);
+        }
+        JSONObject wrap = stored.optJSONObject("wrap");
+        return BlindKeyboard.create(grid, row, col, wrap != null && wrap.optBoolean("x"),
+                wrap != null && wrap.optBoolean("y"));
+    }
+
+    private static String nowIso() {
+        java.text.SimpleDateFormat format =
+                new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
+        format.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return format.format(new java.util.Date());
+    }
+
+    private static int storedVersion(Context context, String name) {
+        String stored = keyboardPrefs(context).getString(name, null);
+        if (stored == null) return 0;
+        try {
+            return new JSONObject(stored).optInt("version", 1);
+        } catch (Exception e) {
+            return 1;
+        }
+    }
+
+    /** The record that is persisted, exported and returned: holes are "". */
+    private static JSONObject keyboardRecord(KeyboardSpec spec, int version, String updatedAt)
+            throws Exception {
+        BlindKeyboard keyboard = BlindKeyboard.create(rowsToList(spec.rows), spec.cursorRow,
+                spec.cursorCol, spec.wrapX, spec.wrapY);
+        JSONArray rows = new JSONArray();
+        for (String[] row : keyboard.rows) {
+            JSONArray line = new JSONArray();
+            for (String cell : row) line.put(cell == null ? "" : cell);
+            rows.put(line);
+        }
+        JSONObject record = new JSONObject().put("name", spec.name);
+        if (spec.app != null) record.put("app", spec.app);
+        if (spec.pkg != null) record.put("package", spec.pkg);
+        record.put("rows", rows)
+                .put("cursor", new JSONObject().put("row", spec.cursorRow).put("col", spec.cursorCol))
+                .put("wrap", new JSONObject().put("x", spec.wrapX).put("y", spec.wrapY))
+                .put("source", spec.source)
+                .put("notes", spec.notes)
+                .put("version", version)
+                .put("updatedAt", updatedAt);
+        return record;
+    }
+
+    private static List<List<String>> rowsToList(JSONArray rows) {
+        List<List<String>> grid = new ArrayList<>();
+        for (int r = 0; r < rows.length(); r++) {
+            JSONArray line = rows.optJSONArray(r);
+            List<String> cells = new ArrayList<>();
+            for (int c = 0; c < line.length(); c++) cells.add(line.isNull(c) ? null : line.optString(c));
+            grid.add(cells);
+        }
+        return grid;
+    }
+
+    private static JSONObject saveKeyboard(Context context, JSONObject cmd) throws Exception {
+        KeyboardSpec spec = parseKeyboard(cmd);
+        JSONObject record = keyboardRecord(spec, storedVersion(context, spec.name) + 1, nowIso());
+        keyboardPrefs(context).edit().putString(spec.name, record.toString()).apply();
+        return record;
+    }
+
+    private static JSONObject listKeyboards(Context context) throws Exception {
+        JSONArray list = new JSONArray();
+        SharedPreferences prefs = keyboardPrefs(context);
+        for (String name : keyboardNames(context)) {
+            list.put(new JSONObject(prefs.getString(name, "{}")));
+        }
+        return new JSONObject().put("keyboards", list);
+    }
+
+    private static JSONObject importKeyboards(Context context, JSONObject cmd) throws Exception {
+        JSONArray list = cmd.optJSONArray("keyboards");
+        if (list == null) throw new Exception("import_keyboards needs {keyboards:[{name, rows, cursor, ...}]}");
+        // Validate everything before writing anything.
+        List<JSONObject> records = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) throw new Exception("keyboards[" + i + "] must be an object");
+            KeyboardSpec spec;
+            try {
+                spec = parseKeyboard(item);
+            } catch (Exception e) {
+                throw new Exception("keyboards[" + i + "]: " + e.getMessage());
+            }
+            if (!names.add(spec.name)) throw new Exception("duplicate keyboard name: " + spec.name);
+            int version = spec.version > 0 ? spec.version : storedVersion(context, spec.name) + 1;
+            records.add(keyboardRecord(spec, version,
+                    spec.updatedAt != null && !spec.updatedAt.isEmpty() ? spec.updatedAt : nowIso()));
+        }
+        SharedPreferences.Editor editor = keyboardPrefs(context).edit();
+        JSONArray imported = new JSONArray();
+        for (JSONObject record : records) {
+            editor.putString(record.getString("name"), record.toString());
+            imported.put(record.getString("name"));
+        }
+        editor.apply();
+        return new JSONObject().put("imported", records.size()).put("names", imported);
+    }
+
+    private static JSONObject deleteKeyboard(Context context, JSONObject cmd) throws Exception {
+        String name = cmd.optString("name", "").trim().toLowerCase(Locale.ROOT);
+        if (!keyboardPrefs(context).contains(name)) throw new Exception("keyboard not found: " + name);
+        keyboardPrefs(context).edit().remove(name).apply();
+        return new JSONObject().put("deleted", name);
+    }
+
+    /**
+     * Types on a registered blind keyboard: plans every press first, then sends D-pad
+     * moves and OK. The cursor must be where the keyboard registers it (or the override).
+     */
+    private static JSONObject typeOnKeyboard(Context context, JSONObject cmd) throws Exception {
+        String name = cmd.optString("name", "").trim().toLowerCase(Locale.ROOT);
+        String stored = keyboardPrefs(context).getString(name, null);
+        if (stored == null) {
+            throw new Exception("keyboard not found: " + name + " (list_keyboards shows the"
+                    + " registered ones; save_keyboard registers one from a screenshot)");
+        }
+        Object text = cmd.opt("text");
+        if (!(text instanceof String)) throw new Exception("type_on_keyboard needs {name, text}");
+        for (String flag : new String[]{"submit", "clear"}) {
+            if (cmd.has(flag) && !(cmd.opt(flag) instanceof Boolean)) {
+                throw new Exception(flag + " must be true or false");
+            }
+        }
+        long delay = 150;
+        if (cmd.has("delayMs")) {
+            Object value = cmd.opt("delayMs");
+            if (!(value instanceof Integer || value instanceof Long)
+                    || ((Number) value).longValue() < 0 || ((Number) value).longValue() > 1000) {
+                throw new Exception("delayMs must be an integer from 0 to 1000");
+            }
+            delay = ((Number) value).longValue();
+        }
+        JSONObject record = new JSONObject(stored);
+        int startRow = record.getJSONObject("cursor").getInt("row");
+        int startCol = record.getJSONObject("cursor").getInt("col");
+        if (cmd.has("cursor") && !cmd.isNull("cursor")) {
+            int[] cursor = parseCursor(cmd.get("cursor"), "cursor");
+            startRow = cursor[0];
+            startCol = cursor[1];
+        }
+        BlindKeyboard keyboard;
+        BlindKeyboard.Plan plan;
+        try {
+            keyboard = buildKeyboard(record, startRow, startCol);
+            plan = keyboard.plan((String) text, cmd.optBoolean("clear", false),
+                    cmd.optBoolean("submit", false));
+        } catch (IllegalArgumentException e) {
+            throw new Exception("keyboard " + name + ": " + e.getMessage());
+        }
+        TvAccessibilityService svc = requireService();
+        // The screen must be that app: pressing arrows elsewhere would move things around.
+        Set<String> expected = new LinkedHashSet<>();
+        if (record.has("package")) expected.add(record.getString("package"));
+        String app = record.optString("app", "");
+        if (APPS.containsKey(app)) expected.addAll(Arrays.asList(APPS.get(app)));
+        if (!expected.isEmpty()) {
+            String current = svc.foregroundPackage();
+            if (current == null || !expected.contains(current)) {
+                throw new Exception("the screen is not keyboard " + name + ": expected package "
+                        + (expected.size() == 1 ? expected.iterator().next() : expected)
+                        + ", foreground is " + current + ". Nothing was typed. Open the app's"
+                        + " search first, or register another keyboard for this screen");
+            }
+        }
+        // Where the cursor is presumed to be, and how many characters entered, as it goes.
+        int row = startRow, col = startCol, characters = 0;
+        boolean cleared = !cmd.optBoolean("clear", false);
+        List<String> actions = plan.actions;
+        for (int i = 0; i < actions.size(); i++) {
+            Abort.check();
+            String action = actions.get(i);
+            boolean ok;
+            switch (action) {
+                case BlindKeyboard.UP: ok = dpad(svc, 16, android.view.View.FOCUS_UP); break;
+                case BlindKeyboard.DOWN: ok = dpad(svc, 17, android.view.View.FOCUS_DOWN); break;
+                case BlindKeyboard.LEFT: ok = dpad(svc, 18, android.view.View.FOCUS_LEFT); break;
+                case BlindKeyboard.RIGHT: ok = dpad(svc, 19, android.view.View.FOCUS_RIGHT); break;
+                default: ok = dpad(svc, 20, -1); break;
+            }
+            if (!ok) {
+                throw new Exception("keyboard " + name + ": the TV refused '" + action
+                        + "' after " + characters + " of " + plan.characters + " characters ("
+                        + (cleared ? "" : "the clear key was not pressed yet; ")
+                        + "presumed cursor row " + row + ", col " + col
+                        + "). Check with a screenshot, then retry with cursor set");
+            }
+            if (action.equals(BlindKeyboard.OK)) {
+                // The first OK is "clear" when asked; later ones are characters (and enter).
+                if (!cleared) cleared = true;
+                else if (characters < plan.characters) characters++;
+            } else {
+                int[] moved = moveCursor(row, col, action, keyboard);
+                row = moved[0];
+                col = moved[1];
+            }
+            if (i < actions.size() - 1) Abort.sleep(delay);
+        }
+        Abort.sleep(300);
+        return new JSONObject().put("keyboard", name).put("version", record.optInt("version", 1))
+                .put("typed", plan.typed).put("characters", plan.characters)
+                .put("moves", plan.moves)
+                .put("cursor", new JSONObject().put("row", plan.row).put("col", plan.col));
+    }
+
+    /** Where the cursor lands after a direction; mirrors the plan, which only uses valid moves. */
+    private static int[] moveCursor(int row, int col, String dir, BlindKeyboard keyboard) {
+        BlindKeyboard.Pos pos = keyboard.next(row, col, dir);
+        return pos == null ? new int[]{row, col} : new int[]{pos.row, pos.col};
     }
 
     // ---------- sessão de mídia ----------

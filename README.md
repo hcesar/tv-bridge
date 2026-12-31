@@ -477,6 +477,86 @@ Keyboard limitations:
 
 `set_text` and `type_keyboard` remain as low-level commands for old shortcuts.
 
+### Blind keyboards: type on a grid the tree does not show (1.19+)
+
+Some apps (Prime Video) have an empty accessibility tree, ignore key events and offer no
+editor, so the only way to type is the on-screen keyboard with D-pad + OK. A **blind
+keyboard** is a named grid of key labels, read by the agent from a screenshot and stored on the
+TV. `type_on_keyboard` then plans the shortest D-pad path (BFS) for a whole text and presses it.
+
+Stored record (what `save_keyboard` returns and `export_keyboards` lists):
+
+```json
+{
+  "name": "example-qwerty",
+  "app": "prime",
+  "package": "com.amazon.amazonvideo.livingroom",
+  "rows": [["q","w","e"], ["a","s","d"], ["space","space","enter"]],
+  "cursor": {"row": 0, "col": 0},
+  "wrap": {"x": false, "y": false},
+  "source": "screenshot 2026-12-31",
+  "notes": "free text",
+  "version": 1,
+  "updatedAt": "2026-12-31T12:00:00Z"
+}
+```
+
+- `name`: lowercase slug (`[a-z0-9][a-z0-9_-]*`, up to 40 characters).
+- `rows`: up to 12 rows of up to 24 labels (max 16 characters each); rows may have different
+  lengths; `""` or `null` is a hole (nothing there). Labels are lowercased. Special keys:
+  `space`, `delete`, `clear`, `enter`; common names (`backspace`, `espaço`, `limpar`, `search`,
+  `go`, `return`, ...) are folded into them. A label may repeat (two wide space keys): the
+  nearest one is used.
+- `cursor`: the key the cursor is on when the keyboard opens (`{row,col}` or `[row,col]`, from 0).
+- `wrapX` / `wrapY` (flat) or `wrap:{x,y}`: moving off an edge enters from the other side of
+  the same row / column. Default `false`.
+- `app` (an alias of the `open_app` list) and/or `package`: the app this keyboard belongs to;
+  an alias also fills `package`. When set, `type_on_keyboard` checks the foreground package.
+- `version` starts at 1 and goes up by one each time `save_keyboard` saves the same name.
+
+A move goes to the adjacent cell only if it exists: a hole or a shorter row blocks it (no
+guessing), so draw holes where the screenshot shows no key.
+
+Commands (all but `type_on_keyboard` only touch the stored records):
+
+- `{"cmd":"save_keyboard","name":"prime-video","app":"prime","rows":[[...]],"cursor":{"row":0,"col":0},"source":"...","notes":"..."}`
+  (the same fields may be nested under `"keyboard"`). Validates the grid, then saves; same name
+  = update.
+- `{"cmd":"list_keyboards"}` / `{"cmd":"export_keyboards"}`: `{keyboards:[...]}`, full records by name.
+- `{"cmd":"import_keyboards","keyboards":[...]}`: validates all first, writes none on an error;
+  keeps `version` / `updatedAt` when present.
+- `{"cmd":"delete_keyboard","name":"..."}`.
+- `{"cmd":"type_on_keyboard","name":"prime-video","text":"todo mundo","submit":false,"clear":false,"cursor":{"row":1,"col":2},"delayMs":150}`
+  - the text is lowercased and stripped of accents (a space is the `space` key);
+  - everything is planned before the first press: a missing key (it lists them all), a missing
+    `clear` / `enter` key or an unreachable key is an error and nothing is typed;
+  - `clear` presses the `clear` key first; `submit` presses `enter` last;
+  - `cursor` overrides where the cursor is (use the `cursor` of the last result when typing a
+    second time on the same open keyboard; reopening the search resets it to the registered one);
+  - it refuses when the foreground package is not the registered one, and checks the TV remote
+    between presses;
+  - result: `{keyboard, version, typed, characters, moves, cursor:{row,col}}`. If a press is
+    refused midway the error says how many characters went in and the presumed cursor.
+  - No `retry` on it in a shortcut step (it would type twice); it may be a step, and its
+    result is redacted there like the other typing commands.
+
+Register or update from a screenshot (no one types the grid):
+
+1. Open the app's search so the keyboard is on screen, `screenshot`.
+2. Read the image: rows top to bottom, every key label, holes, the special keys (`space`,
+   `delete`, `clear`, `enter`), and which key the cursor starts on.
+3. `save_keyboard`, with `source` (what you used) and `notes`.
+4. Test with a short `type_on_keyboard` (`"ab"`), then `screenshot` to confirm. Menus screenshot
+   fine; DRM video does not.
+5. If the layout changed, take a new screenshot and `save_keyboard` with the same name:
+   the version goes up. `export_keyboards` and keep the JSON in `keyboards/<name>.json`.
+
+Expected errors: `the screen is not keyboard <name>: expected package ..., foreground is ...`
+(open the right app and its search; nothing was typed), `the keyboard has no key for: 'x'`
+(the label is not in the grid: re-register from a fresh screenshot), `no path from ... to ...`
+(holes isolate a key: the grid is probably wrong). On a mismatch between what is typed and what
+the screenshot shows, fix the grid or the `cursor` and save again.
+
 ### `key`: navigation and number keys
 
 `{"cmd":"key","key":"<name>"}` accepts `back`, `home`, `up`, `down`,

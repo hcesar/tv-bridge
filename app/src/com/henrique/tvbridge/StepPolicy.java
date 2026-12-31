@@ -59,7 +59,8 @@ final class StepPolicy {
         boolean typingKey = "key".equals(cmd) && step.optString("key").toLowerCase(Locale.ROOT)
                 .matches("[0-9]+|[a-z]|space|delete|enter");
         if (retry > 0 && (typingKey || "type_prime_grid".equals(cmd)
-                || "type_text".equals(cmd) || "type_keyboard".equals(cmd))) {
+                || "type_text".equals(cmd) || "type_keyboard".equals(cmd)
+                || "type_on_keyboard".equals(cmd))) {
             throw new Exception("retry is not allowed on " + cmd
                     + " typing: it could type twice. Use ensure_text");
         }

@@ -1,0 +1,15 @@
+{
+  "name": "example-qwerty",
+  "rows": [
+    ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+    ["a", "s", "d", "f", "g", "h", "j", "k", "l", "delete"],
+    ["z", "x", "c", "v", "b", "n", "m", "clear"],
+    ["space", "space", "space", "enter"]
+  ],
+  "cursor": {"row": 0, "col": 0},
+  "wrap": {"x": false, "y": false},
+  "source": "EXAMPLE ONLY: invented to show the format, not read from any app",
+  "notes": "Not a real keyboard. Register real ones from a screenshot.",
+  "version": 1,
+  "updatedAt": "2026-12-31T00:00:00Z"
+}

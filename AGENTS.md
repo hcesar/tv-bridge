@@ -103,7 +103,9 @@ streaming domains only, optional `app` to pin the package),
 (`back|home|up|down|left|right|ok|play_pause`, a digit `0`-`9`, or a digit
 string such as `1234`; see below), `volume`
 (`delta`/`level`), `media` (`play|pause|next|previous`, optional `package`), `wait` (`ms`),
-`wait_for`, `wait_for_text`, plus the shortcut commands above and the built-in
+`wait_for`, `wait_for_text`, plus the shortcut commands above, the blind keyboard
+commands (`save_keyboard`, `list_keyboards`, `delete_keyboard`, `export_keyboards`,
+`import_keyboards`, `type_on_keyboard`) and the built-in
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
 `resume_continue_watching` for Max.
 
@@ -155,6 +157,20 @@ The final row is provisionally 7890, space, delete (JSON `\b`). Clear
 is unmapped. Verify wide keys on the device. Package checks cannot confirm
 Search. Check `normalized`, `skipped` and a screenshot before continuing
 from the predicted `finalKey`. Never retry automatically.
+
+**Blind keyboards (1.19+)** replace guessing for Prime-like apps: register the on-screen
+grid once, from a screenshot, and type with `type_on_keyboard`. Flow: `list_keyboards` first;
+if the app's keyboard is there, open its search and
+`{"cmd":"type_on_keyboard","name":"<name>","text":"..."}`, then `screenshot` to confirm. If not
+(or the layout changed), open the search, `screenshot`, read the grid from the image (rows,
+labels, holes as `""`, special keys `space`/`delete`/`clear`/`enter`, where the cursor starts),
+`save_keyboard` `{name, app, rows, cursor:{row,col}, source, notes}`, test with a short text and
+check by screenshot. Same name = update (the version goes up). `export_keyboards` and save the
+JSON under `keyboards/<name>.json`. A move never crosses a hole or a short row, so keep holes
+where the image has them. Errors: wrong foreground package (nothing typed; open the app's
+search), missing key (nothing typed; re-register from a new screenshot). After a result, the
+next call on the same open keyboard should pass `"cursor"` from it. No `retry` on
+`type_on_keyboard`. Details in README.md.
 
 Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
 `{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is
