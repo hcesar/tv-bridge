@@ -1,10 +1,18 @@
 package com.henrique.tvbridge;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 import android.provider.Settings;
 
 import org.json.JSONArray;
@@ -12,13 +20,16 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Verifica a última release no GitHub, baixa o APK e abre o instalador. */
+/** Verifica a última release no GitHub, baixa o APK para Downloads e abre o instalador. */
 public class Updater {
     public interface Callback { void onStatus(String message); }
 
@@ -45,8 +56,7 @@ public class Updater {
                 try {
                     run(activity, cb);
                 } catch (Exception e) {
-                    String m = e.getMessage();
-                    cb.onStatus("Update failed: " + (m == null || m.isEmpty() ? e.getClass().getSimpleName() : m)
+                    cb.onStatus("Update failed: " + reason(e)
                             + ". Tap Check for updates to try again.");
                 } finally {
                     RUNNING.set(false);
@@ -99,15 +109,22 @@ public class Updater {
         }
         cleanupOld(activity.getCacheDir(), installer);
         cb.onStatus("Downloading TV Bridge " + latest + "…");
-        File apk = File.createTempFile("tv-bridge-update-", ".apk", activity.getCacheDir());
+        Saved apk = downloadToDownloads(activity.getContentResolver(), apkUrl,
+                latest.replaceAll("[^0-9A-Za-z._-]", ""));
+        // From here on the APK stays in Downloads, whatever happens to the installation.
         try {
-            download(apkUrl, apk);
-            cb.onStatus("Downloaded. Opening the installer…");
+            cb.onStatus((apk.renamed ? "The previous download could not be replaced. " : "")
+                    + "Saved to " + apk.path + ". Opening the installer…");
             install(activity, installer, apk);
-        } finally {
-            // Content was copied into the session (or the attempt failed): the temp file is no longer needed.
-            apk.delete();
+        } catch (Exception e) {
+            cb.onStatus("Update failed: " + reason(e) + ". The APK is saved in " + apk.path
+                    + ": open it with a file manager, or tap Check for updates to try again.");
         }
+    }
+
+    private static String reason(Exception e) {
+        String m = e.getMessage();
+        return m == null || m.isEmpty() ? e.getClass().getSimpleName() : m;
     }
 
     private static boolean installAwaitingUser(PackageInstaller installer) {
@@ -175,55 +192,169 @@ public class Updater {
         }
     }
 
-    private static void download(String url, File dest) throws Exception {
+    /** A complete APK published in the shared Downloads folder. */
+    private static final class Saved {
+        final Uri uri;
+        final long size;
+        /** Shown to the user, e.g. "Downloads/tv-bridge-1.11.0.apk". */
+        final String path;
+        /** True when the wanted name was taken and another one was used. */
+        final boolean renamed;
+
+        Saved(Uri uri, long size, String name, boolean renamed) {
+            this.uri = uri;
+            this.size = size;
+            this.path = "Downloads/" + name;
+            this.renamed = renamed;
+        }
+    }
+
+    /**
+     * Downloads the APK to Downloads/tv-bridge-<version>.apk through MediaStore (no permission needed).
+     * The entry stays pending while being written and is deleted if anything goes wrong.
+     */
+    private static Saved downloadToDownloads(ContentResolver resolver, String url, String version)
+            throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         try {
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(60000);
             conn.setRequestProperty("User-Agent", "TV-Bridge");
+            conn.setRequestProperty("Accept-Encoding", "identity"); // keeps Content-Length meaningful
             conn.setInstanceFollowRedirects(true);
             int code = conn.getResponseCode();
-            if (code != 200) throw new java.io.IOException("download returned HTTP " + code);
-            long total = 0;
-            try (InputStream in = conn.getInputStream();
-                 OutputStream out = new FileOutputStream(dest)) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); total += n; }
+            if (code != 200) throw new IOException("download returned HTTP " + code);
+            long expected = conn.getContentLengthLong();
+
+            String wanted = "tv-bridge-" + version + ".apk";
+            String name = freeName(resolver, version);
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new IOException("could not create the file in Downloads");
+
+            boolean complete = false;
+            try {
+                long total = 0;
+                try (InputStream in = conn.getInputStream();
+                     ParcelFileDescriptor fd = resolver.openFileDescriptor(uri, "w");
+                     FileOutputStream out = new FileOutputStream(fd.getFileDescriptor())) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); total += n; }
+                    out.getFD().sync();
+                }
+                if (total <= 0) throw new IOException("downloaded file is empty");
+                if (expected > 0 && total != expected) {
+                    throw new IOException("incomplete download (" + total + " of " + expected + " bytes)");
+                }
+                try (ParcelFileDescriptor fd = resolver.openFileDescriptor(uri, "r")) {
+                    if (fd.getStatSize() != total) {
+                        throw new IOException("the file in Downloads has the wrong size");
+                    }
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                if (resolver.update(uri, done, null, null) != 1) {
+                    throw new IOException("could not save the file in Downloads");
+                }
+                // MediaStore renames on its own if a file we cannot see already has this name.
+                String actual = displayName(resolver, uri, name);
+                Saved saved = new Saved(uri, total, actual, !actual.equals(wanted));
+                complete = true;
+                return saved;
+            } finally {
+                if (!complete) delete(resolver, uri);
             }
-            if (total <= 0) throw new java.io.IOException("downloaded file is empty");
-        } catch (Exception e) {
-            dest.delete();
-            throw e;
         } finally {
             conn.disconnect();
         }
     }
 
-    private static void install(Activity activity, PackageInstaller installer, File apk) throws Exception {
+    /**
+     * First of tv-bridge-<version>.apk, tv-bridge-<version>-2.apk, … that is free once our own
+     * previous download with that name is deleted.
+     */
+    private static String freeName(ContentResolver resolver, String version) throws IOException {
+        for (int i = 1; i <= 20; i++) {
+            String name = "tv-bridge-" + version + (i == 1 ? "" : "-" + i) + ".apk";
+            boolean free = true;
+            for (Uri old : findInDownloads(resolver, name)) free &= delete(resolver, old);
+            if (free) return name;
+        }
+        throw new IOException("could not replace the old APK files in Downloads");
+    }
+
+    /** Entries with this name in Downloads/ that are visible to us (without permission: our own). */
+    private static List<Uri> findInDownloads(ContentResolver resolver, String name) {
+        Bundle query = new Bundle();
+        query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
+                        + MediaStore.MediaColumns.RELATIVE_PATH + "=?");
+        query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                new String[] { name, Environment.DIRECTORY_DOWNLOADS + "/" });
+        // Also find what an interrupted attempt (app killed mid-download) left behind.
+        query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+        List<Uri> found = new ArrayList<>();
+        try (Cursor c = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[] { MediaStore.MediaColumns._ID }, query, null)) {
+            while (c != null && c.moveToNext()) {
+                found.add(ContentUris.withAppendedId(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)));
+            }
+        } catch (Exception e) {
+            android.util.Log.w("Updater", "Downloads query failed: " + e);
+        }
+        return found;
+    }
+
+    private static boolean delete(ContentResolver resolver, Uri uri) {
+        try {
+            return resolver.delete(uri, null, null) > 0;
+        } catch (Exception e) {
+            android.util.Log.w("Updater", "delete failed: " + e);
+            return false;
+        }
+    }
+
+    private static String displayName(ContentResolver resolver, Uri uri, String fallback) {
+        try (Cursor c = resolver.query(uri,
+                new String[] { MediaStore.MediaColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception e) {
+            android.util.Log.w("Updater", "name query failed: " + e);
+        }
+        return fallback;
+    }
+
+    private static void install(Activity activity, PackageInstaller installer, Saved apk) throws Exception {
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(activity.getPackageName());
         int sessionId = installer.createSession(params);
         boolean committed = false;
-        try {
-            try (PackageInstaller.Session session = installer.openSession(sessionId);
-                 OutputStream out = session.openWrite("tv-bridge.apk", 0, apk.length());
-                 InputStream in = new java.io.FileInputStream(apk)) {
+        try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+            // Both streams must be closed before commit(), or Android throws "Files still open".
+            try (InputStream in = activity.getContentResolver().openInputStream(apk.uri);
+                 OutputStream out = session.openWrite("tv-bridge.apk", 0, apk.size)) {
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 session.fsync(out);
-                Intent intent = new Intent(activity, InstallReceiver.class);
-                android.app.PendingIntent pending = android.app.PendingIntent.getBroadcast(
-                        activity, sessionId, intent,
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
-                                | android.app.PendingIntent.FLAG_MUTABLE);
-                session.commit(pending.getIntentSender());
-                committed = true;
-                committedSession = sessionId;
-                committedAt = System.currentTimeMillis();
             }
+            Intent intent = new Intent(activity, InstallReceiver.class)
+                    .putExtra(InstallReceiver.EXTRA_APK_PATH, apk.path);
+            android.app.PendingIntent pending = android.app.PendingIntent.getBroadcast(
+                    activity, sessionId, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                            | android.app.PendingIntent.FLAG_MUTABLE);
+            session.commit(pending.getIntentSender());
+            committed = true;
+            committedSession = sessionId;
+            committedAt = System.currentTimeMillis();
         } finally {
             if (!committed) {
                 try { installer.abandonSession(sessionId); } catch (Exception ignored) { }

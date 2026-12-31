@@ -7,6 +7,9 @@ import android.content.pm.PackageInstaller;
 import android.widget.Toast;
 
 public class InstallReceiver extends BroadcastReceiver {
+    /** Where the updater left the APK, so a failure can point to it. */
+    static final String EXTRA_APK_PATH = "apk_path";
+
     @Override public void onReceive(Context context, Intent intent) {
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
@@ -21,7 +24,10 @@ public class InstallReceiver extends BroadcastReceiver {
             AdbFix.kick(context);
         } else {
             String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            Toast.makeText(context, "Update failed: " + msg, Toast.LENGTH_LONG).show();
+            String path = intent.getStringExtra(EXTRA_APK_PATH);
+            Toast.makeText(context, "Update failed: " + msg + (path == null ? ""
+                    : ". The APK is saved in " + path + ": open it with a file manager."),
+                    Toast.LENGTH_LONG).show();
         }
     }
 }

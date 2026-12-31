@@ -330,6 +330,12 @@ Then open TV Bridge once; it enables its own accessibility service.
 The second command also lets it re-enable itself after a reboot
 (Android TV 14 turns accessibility services off on restart).
 
+**Check for updates** (1.12+) saves the APK as
+`Downloads/tv-bridge-<version>.apk` and installs it from there. If the
+installation fails, the file stays: open it with a file manager. (Updating
+from 1.11 or earlier fails with *Files still open*, so install 1.12 by hand
+once.)
+
 **After an update installed from a file** (Downloader, file manager,
 `adb install` of a downloaded APK) the `appops` grant is reset and
 Android turns accessibility off again. Updating through the app's own
