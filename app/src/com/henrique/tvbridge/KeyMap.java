@@ -10,6 +10,7 @@ final class KeyMap {
     static final int ENTER = 66;
     static final int DEL = 67;
     static final int MOVE_END = 123;
+    static final int DPAD_CENTER = 23;
 
     static final class Stroke {
         final int code;

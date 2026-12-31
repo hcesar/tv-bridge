@@ -193,6 +193,93 @@ final class TextTyper {
         return done;
     }
 
+    /**
+     * The ensure_text command: afterwards the field holds the text, and calling it again
+     * types nothing. Needs a readable field; it never types blind.
+     */
+    static Map<String, Object> ensure(Screen screen, String raw, boolean submit, boolean keyEvents)
+            throws Exception {
+        String text = clean(raw);
+        Field field = readable(screen);
+        if (field == null) {
+            throw new Exception("ensure_text: nothing was typed: no readable text field (none"
+                    + " focused and not exactly one on screen), so repeating could duplicate");
+        }
+        if (field.password()) {
+            throw new Exception("ensure_text: nothing was typed: password and PIN fields cannot"
+                    + " be read");
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        boolean present = field.text().equalsIgnoreCase(text);
+        String via = "none";
+        boolean verified = true;
+        if (!present) {
+            // Key events drop accents and unknown characters; the other routes keep more.
+            boolean keys = keyEvents
+                    && text.codePoints().allMatch(cp -> KeyMap.of(cp) != null);
+            Keyboard keyboard = screen.focusedField() == null ? screen.keyboard() : null;
+            if (keyboard != null && !field.text().isEmpty()
+                    && namedKey(keyboard.labels(), CLEAR) == null
+                    && namedKey(keyboard.labels(), DELETE) == null) {
+                throw new Exception("ensure_text: nothing was typed: the old text cannot be"
+                        + " cleared (the keyboard has no delete or clear key)");
+            }
+            Map<String, Object> typed = type(screen, text, false, false, keys, true, null);
+            via = (String) typed.get("via");
+            field = readable(screen);
+            verified = field != null && field.refresh();
+            if (verified && !field.text().equalsIgnoreCase(text)) {
+                throw new Exception("ensure_text: the field does not hold exactly the requested"
+                        + " text after typing (via " + via + "). Check the screen.");
+            }
+        }
+        data.put("alreadyPresent", present);
+        data.put("verified", verified);
+        data.put("via", via);
+        data.put("chars", text.codePointCount(0, text.length()));
+        if (submit) data.put("submitted", new TextTyper(screen, false).submit(field, via));
+        return data;
+    }
+
+    private static Field readable(Screen screen) {
+        Field field = screen.focusedField();
+        return field != null ? field : screen.onlyField();
+    }
+
+    /** Enter, by the route that typed; then whatever else accepts it. */
+    private boolean submit(Field field, String via) throws Exception {
+        boolean byKeys = via.equals("keyEvents");
+        if (via.equals("inputMethod")) {
+            // As type_text does: the editor's own action reaches apps that refuse IME enter.
+            try {
+                if (screen.editor().action()) {
+                    screen.sleep(SETTLE_MS);
+                    return true;
+                }
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                // The editor is gone; try the other ways.
+            }
+        }
+        if (!byKeys) {
+            Keyboard keyboard = screen.keyboard();
+            String enter = keyboard == null ? null : namedKey(keyboard.labels(), ENTER);
+            if (enter != null && keyboard.press(enter)
+                    || enter == null && field != null && field.submit()) {
+                screen.sleep(SETTLE_MS);
+                return true;
+            }
+        }
+        try (Keys keys = screen.keys()) {
+            keys.press(false, KeyMap.ENTER);
+            screen.sleep(SETTLE_MS);
+            return true;
+        } catch (KeyFailure e) {
+            return false;
+        }
+    }
+
     private Map<String, Object> run(String text, boolean submit, boolean append) throws Exception {
         Field focused = screen.focusedField();
         if (focused != null) {

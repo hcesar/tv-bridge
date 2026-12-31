@@ -24,6 +24,7 @@ import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -91,6 +92,34 @@ public class TvAccessibilityService extends AccessibilityService {
     @Override
     public void onInterrupt() {
     }
+
+    /**
+     * Only watches: a key from the person stops a running automation and then goes on
+     * to the app as usual (always returns false). Outside automation nothing happens.
+     */
+    @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && Abort.fromPerson(event.getKeyCode(), event.getScanCode(),
+                        event.getDeviceId(), event.getSource())
+                && Abort.userKey()) {
+            if (autoStep != 0) stopAuto("stopped: the person used the remote");
+            toast("TV Bridge: automation stopped, you have the remote");
+        }
+        return false;
+    }
+
+    /** Ends the Max automation without reading or capturing the screen. */
+    private void stopAuto(String msg) {
+        autoStep = 0;
+        handler.removeCallbacks(autoPoll);
+        logAuto("FAILED: " + msg);
+        java.util.function.BiConsumer<Boolean, String> listener = autoDoneListener;
+        if (listener != null) listener.accept(false, msg);
+    }
+
+    /** The screen that stopped the last Max automation, or null. */
+    Gate.Found autoGate() { return autoGate; }
 
     @Override
     public boolean onUnbind(android.content.Intent intent) {
@@ -284,7 +313,8 @@ public class TvAccessibilityService extends AccessibilityService {
 
     private final List<String> autoVariants = new ArrayList<>();
     private final StringBuilder autoLog = new StringBuilder();
-    private int autoStep = 0;
+    private volatile int autoStep = 0;
+    private volatile Gate.Found autoGate;
     private long autoDeadline = 0;
     private long autoStepSince = 0;
     private int autoDetailClicks = 0;
@@ -316,6 +346,7 @@ public class TvAccessibilityService extends AccessibilityService {
         // Na busca digita o título em inglês quando há apelido; senão, como escrito.
         autoSearchText = norm.contains("largados e pelados") ? "Naked and Afraid" : autoQuery;
         autoLog.setLength(0);
+        autoGate = null;
         autoTriedCards.clear();
         autoDetailClicks = 0;
         autoSearched = searchFirst;
@@ -363,6 +394,11 @@ public class TvAccessibilityService extends AccessibilityService {
         String pkg = root == null || root.getPackageName() == null ? "" : root.getPackageName().toString();
         if (root == null || !pkg.equals("com.wbd.stream")) {
             handler.postDelayed(autoPoll, 900);
+            return;
+        }
+        autoGate = CommandExecutor.screenGate(this);
+        if (autoGate != null) {
+            stopAuto(autoGate.message());
             return;
         }
         long inStep = SystemClock.uptimeMillis() - autoStepSince;
@@ -502,6 +538,10 @@ public class TvAccessibilityService extends AccessibilityService {
     }
 
     private String normalize(String s) {
+        return normalizeText(s);
+    }
+
+    static String normalizeText(String s) {
         if (s == null) return "";
         String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD);
         n = n.replaceAll("\\p{M}", "");

@@ -32,3 +32,4 @@ fi
 
 # type_text and the key mapping (also no device needed); here so CI runs them.
 bash tools/test_text.sh
+bash tools/test_guard.sh

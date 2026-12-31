@@ -77,6 +77,12 @@ just calls it. Prefer parameterized shortcuts (`{{query}}`) over
 one-off title-specific ones. If a shortcut breaks (layout changed),
 re-learn it manually and overwrite it with `save_shortcut`.
 
+A step may carry `expect` (wait_for conditions checked after it), `retry`
+(0-5) and `onFail` (`stop` default, or `continue`):
+`{"cmd":"click_text","text":"ASSISTIR","expect":{"screenChanged":true},"retry":2}`.
+Retry repeats the action, so only where twice is harmless; it is refused on
+typing other than `ensure_text`. See README.md.
+
 Prefer `wait_for` to a fixed `wait` in shortcuts. Wait for a sign that the
 next action is available, e.g. `{"cmd":"wait_for","package":"disney","text":"ASSISTIR","timeoutMs":25000}`.
 A timeout stops the shortcut. Inspect the last screen before retrying.
@@ -87,7 +93,7 @@ For an empty tree, try `screenStable: true` and verify the menu with a screensho
 Loop: `state` → `read_screen` → act → `read_screen` again. Never act
 blind twice in a row.
 
-Commands: `state`, `read_screen` (`maxNodes` ≤ 900), `read_windows`,
+Commands: `ensure_text`, `probe_intents`, `state`, `read_screen` (`maxNodes` ≤ 900), `read_windows`,
 `screenshot`, `open_app` (allowlist: `max`, `netflix`, `youtube`,
 `prime`, `disney`, `globoplay`, `tvbridge`), `open_url` (allowlisted
 streaming domains only, optional `app` to pin the package),
@@ -115,6 +121,20 @@ result). Check `verified`: when `false`, `read_screen`/`screenshot` before going
 on. With `via: "inputMethod"` and nothing on screen, repeat with
 `"inputMethod": false`. It can take up to two minutes, so keep waiting on
 `results`; do not re-send. Details in README.md.
+
+`{"cmd":"ensure_text","text":"..."}` (1.17+) makes the focused or only field
+hold the text and is safe to repeat. It fails without a readable field (Prime:
+use `type_text`) and on password fields.
+
+To reach a control, in this order: deep link (`open_url`/`open_app`) →
+`click_text`/`click_focused` (they try `ACTION_CLICK`, then focus + a real OK;
+`via` says which worked) → `key` arrows, checking `focusedLabel` each press
+(with geometric fallback) → `click_xy` last.
+
+Do not guess what an app accepts: `{"cmd":"probe_intents","app":"prime"}` lists,
+without opening anything, whether it declares search, play-from-search and each
+deep link (`urls` adds your own). Then confirm the link that resolves by opening
+it and reading the screen.
 
 Since 1.13, key events and the on-screen keyboard clear only readable,
 nonempty fields by default. With `cleared: "skippedUnreadable"`, old text
@@ -154,8 +174,14 @@ Hard-won lessons:
 - Confirm playback before claiming success: a `playing` node in the
   tree, a Pause button, or the media session in `state`. Screenshots of
   DRM video are black; menus screenshot fine.
-- Profile pickers, PINs and expired logins stop automation. If you hit
-  one, ask the user which profile / to log in — do not guess.
+- Profile pickers, PINs, logins and purchases stop automation
+  (`code: "needs_user"`, `needsUser.type`). Ask the user — do not guess. Only
+  after they answer may a standalone command carry `"userConfirmed": true`
+  (never for purchases). `click_xy`, `key` and `type_text` are not blocked
+  (TV Remote uses them) but their result carries `needsUser`: stop there, do
+  not use them to get around the block.
+- `code: "aborted_by_user"` means the person pressed their remote. Stop and ask
+  before sending anything else that acts on the TV.
 - "Continue watching" / last-episode state lives inside the user's
   profile in each app; there is no external source for it.
 - Never rent, buy or subscribe to anything. If a title is not included

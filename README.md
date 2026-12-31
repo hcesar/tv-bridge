@@ -27,7 +27,8 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   events runs only `input` with listed key codes over ADB):
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
   (allowlisted streaming apps), `open_url` (allowlisted streaming
-  domains), `click_text`, `click_xy`, `type_text`, `type_keyboard`, `key`
+  domains), `click_text`, `click_focused`, `click_xy`, `type_text`, `ensure_text`,
+  `probe_intents`, `type_keyboard`, `key`
   (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
   `wait_for`, `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
@@ -83,7 +84,7 @@ parameter stays as written.
 ### Control and screenshots
 
 With TV Bridge 1.7 and the updated relay, batches containing keys, volume,
-media, `type_text` or clicks go ahead of pending screenshots and state reads. Controls
+media, `type_text`, `ensure_text` (needs the 1.17 relay) or clicks go ahead of pending screenshots and state reads. Controls
 remain FIFO. Each POST is a batch that stops at its first error. A standalone
 screenshot can run alongside controls. The first result reports relay and
 device queue time (`relayQueueMs`, `tvQueueMs`) separately from command `ms`.
@@ -140,6 +141,142 @@ to 400 (100–5000, minimum 800 for frame checks). Capture failures are
 retried. Success returns `satisfied`, `elapsedMs`, `polls` and observed
 screen details without image data. A timeout stops the batch or shortcut
 and reports the last observations, including any persistent capture error.
+
+### Shortcut steps: `expect`, `retry`, `onFail` (1.17+)
+
+Any step of a shortcut may carry three optional fields. Steps without them run
+as before.
+
+```json
+{"cmd":"click_text","text":"ASSISTIR","expect":{"package":"disney","screenChanged":true,"timeoutMs":20000},"retry":2,"onFail":"stop"}
+```
+
+- `expect`: the conditions of [`wait_for`](#wait_for-114) (`text`, `textAbsent`,
+  `focused`, `package`, `minNodes`, `screenChanged`, `screenStable`, `any`,
+  `timeoutMs`, `pollMs`), checked after the step. If they do not hold in time
+  the step fails. Here `screenChanged` compares with the screen **before** the step.
+- `retry`: integer 0 to 5 extra attempts, one second apart, when the command
+  or its `expect` fails. If the command worked and the condition holds by the
+  time of the retry, the command is not repeated. A retry does repeat the
+  action, so use it only where twice is harmless. It is refused on `type_text`,
+  `type_keyboard` and typing keys (digits, letters, delete, enter): use
+  `ensure_text`.
+- `onFail`: `"stop"` (default) ends the shortcut; `"continue"` records the
+  failure and runs the next step. The run still returns `ok: true`, with
+  `failedSteps: [n]`. There is no `"retry"` value; use `retry`.
+- Invalid values are rejected by `save_shortcut`, `import_shortcuts` and again
+  by `run_shortcut` before anything runs.
+- Neither field overrides the two stops below (`needs_user`, `aborted_by_user`):
+  they always end the shortcut.
+
+Each step result that uses these fields, or fails, has
+`step: {index, attempts, expect: "none"|"ok"|"failed"|"notRun", onFail}`
+(`onFail` only when it failed). A failed `run_shortcut` carries the step results
+in `data.stepResults`. From the first typing step on, results omit what was
+typed and focused labels.
+
+### `ensure_text`: make the field hold a text (1.17+)
+
+`{"cmd":"ensure_text","text":"Coração Valente","submit":false}`
+
+For shortcuts and retries: if the focused (or only) text field already holds the
+text, ignoring case, nothing is typed (`alreadyPresent: true`). Otherwise the
+old content is replaced through the `type_text` routes and checked. It fails,
+typing nothing, when there is no readable field (Prime Video) or the field is a
+password/PIN, because repeating could duplicate. It also fails when the field
+ends up different (for example a keyboard without accented keys). Result:
+`alreadyPresent`, `verified` (`false` only if the field vanished after typing),
+`via`, `chars`, `submitted`. The text is not echoed. `keyEvents: false` skips
+ADB key events, which are used only for text that has a key for every character.
+
+### How to reach a control, in order
+
+1. **Deep link**: `open_url` / `open_app` (see [`probe_intents`](#probe_intents-what-an-app-accepts-117)).
+2. **Semantic click**: `click_text` / `click_focused` send `ACTION_CLICK`.
+3. **Focus + OK**: if that is refused, or nothing observable changes within 2 s
+   (tree, focus, windows, app, media session), TV Bridge sends `ACTION_FOCUS`,
+   checks the focus landed, and presses a real `DPAD_CENTER` (global action on
+   Android 13+, else the paired ADB; without either this step is skipped).
+4. **D-pad**: `key` arrows, checking `focusedLabel` after each press.
+5. **Geometric fallback**: built into the arrows when the app gives no focus order.
+6. **`click_xy`**: last. TV apps often ignore touch.
+
+Steps 2 and 3 run inside one click command; 4 to 6 are the caller's. The result
+says `via: "actionClick"|"focusOk"|"tap"`, `changed`, and `focusOkSkipped` with
+the reason when step 3 could not run. `tap` (a gesture at the node) happens only
+when `ACTION_CLICK` was refused. Editable fields never get step 3. If a second
+activation would do harm and the effect is invisible to accessibility (a toggle),
+send `"fallback": false`.
+
+### Profile, PIN, login and purchase screens (1.17+)
+
+Automation does not cross these on its own. The result is `ok: false`,
+`code: "needs_user"` and
+`needsUser: {type: "profile"|"pin"|"login"|"purchase", detected, package, ask}`.
+
+| Where | Profile, PIN, login | Purchase screen |
+| --- | --- | --- |
+| Every click, `key ok`, typing and digit step of a shortcut, and the end of a shortcut; the built-in Max automation | blocked | blocked |
+| Standalone `click_text`, `click_focused`, `ensure_text`, `set_text`, `type_keyboard` | blocked unless `userConfirmed: true` | blocked |
+| Standalone `click_xy`, `key` (OK, digits, letters), `type_text` | runs, result carries `needsUser` | runs, result carries `needsUser` |
+
+The last row is how a person drives the TV from TV Remote, so it is not
+blocked; an agent must still stop when it sees `needsUser`. Send
+`userConfirmed: true` only after the person answered (which profile, for
+example). Arrows, back, home, reads and waits are never blocked.
+
+Buttons that buy, rent or subscribe ("Buy HD $9.99", "Alugar", "Assine para
+assistir", "Start free trial") are refused as the target of `click_text` and
+`click_focused` everywhere, and of `key ok` / `click_xy` inside shortcuts. A
+detail page that merely shows such a button does not stop anything.
+
+Detection reads the accessibility tree: heading phrases in English and
+Portuguese at the start of a short label, or a password field. It is
+conservative, so it can miss a screen: apps with an empty tree (Prime Video), a
+drawn-only profile picker, or other wording and languages. It can also stop on a
+settings page that shows "Payment method". A button whose name is exactly a
+purchase word (a film called *Rent*) is refused too.
+
+### The TV remote stops an automation (1.17+)
+
+If the person presses a key on the remote while commands are acting on the
+screen, the automation stops: waits and `expect` wake at once, the remaining
+steps and the batches already queued on the TV do not run, and the result has
+`code: "aborted_by_user"`. The key itself goes on to the app as usual. The
+current action may have partly happened (a gesture or command already sent
+cannot be taken back). Commands sent after the key press run normally, so an
+agent must ask before resuming. Outside automation, and for batches that only
+read or wait, keys are ignored.
+
+Telling the person's keys from injected ones: a key counts as the person's if it
+comes over HDMI-CEC or has a hardware scan code; without a scan code it is
+injected if it has no real input device, or is one TV Bridge is sending at that
+moment. Anything else counts as the person. To be checked on each TV: a remote
+app or vendor remote that injects keys with neither a scan code nor a device is
+not noticed, and another tool that injects with a device is taken for the person.
+Keys the system never shows to accessibility services (power, on some TVs home)
+do not stop anything.
+
+### `probe_intents`: what an app accepts (1.17+)
+
+`{"cmd":"probe_intents","app":"prime"}` or `{"cmd":"probe_intents","package":"com.netflix.ninja"}`
+(allowlisted apps only), optionally with `"urls":["..."]` (up to 10) to test more
+links. It only asks `PackageManager`; **nothing is opened**.
+
+```json
+{"app":"prime","packages":[{"package":"…","installed":true,"versionName":"…",
+  "probes":[{"probe":"search","action":"android.intent.action.SEARCH","resolves":false,"activities":[]},
+            {"probe":"view","url":"https://www.primevideo.com/detail/B000000000","action":"android.intent.action.VIEW",
+             "resolves":true,"activities":[{"activity":"pkg/.Activity","exported":true}]}],
+  "intentFilters":[{"activity":"…","actions":[],"categories":[],"schemes":[],"hosts":[],"paths":[]}]}]}
+```
+
+Probes: `launcher`, `leanbackLauncher`, `search` (`ACTION_SEARCH`),
+`mediaPlayFromSearch`, `gmsSearch`, and `view` for example links with fictitious
+ids. `declaredWithoutDefault` marks a filter an implicit start would not reach.
+`intentFilters` holds only the filters these probes matched; Android does not
+let an app list all of another's. A link that resolves is a candidate: the app
+may still ignore it, so confirm with `open_url` and a screen read.
 
 ### `type_text`: send a whole text
 
@@ -426,7 +563,7 @@ with the release APKs built by CI.
 ### Test script: input method on the Xiaomi
 
 Not yet run on a device: record the results here or in the ticket, do not assume
-them. Use 1.15 (see the signing note above; reinstalling creates a new pairing
+them. Use 1.15 or newer (see the signing note above; reinstalling creates a new pairing
 code and needs ADB pairing again). Check that accessibility is on. Send commands
 with `TVBRIDGE_URL=<pairing url> python3 pilot.py '<command>'` (never paste the
 URL into notes).
@@ -603,7 +740,8 @@ Then point `RELAY_BASE` in `RemotePilot.java` at your Worker.
   after sharing.
 - The command list is closed and allowlisted — no shell, no arbitrary
   apps or URLs. With ADB paired, whoever has the pairing URL can also send typing
-  keys (never power, home or volume codes) through `type_text` and `key`.
+  keys (never power, home or volume codes) through `type_text`, `ensure_text`
+  and `key`, and D-pad OK through the click commands.
 - Screenshots and screen reads happen only on command; nothing is
   recorded continuously.
 - Never rent, buy or subscribe to content through automation: if a

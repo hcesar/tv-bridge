@@ -65,6 +65,7 @@ final class WaitFor {
         long minimum;
         boolean change, stability;
         final String description;
+        final List<String> names = new ArrayList<>();
 
         Group(JSONObject obj, boolean top) throws Exception {
             List<String> parts = new ArrayList<>();
@@ -76,10 +77,10 @@ final class WaitFor {
                         if (top) continue;
                         throw invalid(key + " is only allowed at the top level");
                     case "text": case "textAbsent": case "focused": case "package":
-                        if (!(value instanceof String) || svc.normalizePublic((String) value).isEmpty())
+                        if (!(value instanceof String) || Gate.normalize((String) value).isEmpty())
                             throw invalid(key + " must be a non-empty string");
                         String raw = ((String) value).trim();
-                        String needle = svc.normalizePublic(raw);
+                        String needle = TvAccessibilityService.normalizeText(raw);
                         if (key.equals("package")) {
                             packages = CommandExecutor.APPS.get(raw.toLowerCase(Locale.ROOT));
                             if (packages == null) packages = new String[]{raw};
@@ -98,6 +99,7 @@ final class WaitFor {
                         break;
                     default: throw invalid("unknown condition " + key);
                 }
+                names.add(key);
                 parts.add(key + " " + (value instanceof String ? JSONObject.quote((String) value) : value));
             }
             if (!top && parts.isEmpty()) throw invalid("empty condition group in any");
@@ -158,7 +160,7 @@ final class WaitFor {
                     selected = node;
             }
             focus = selected == null ? "" : TvAccessibilityService.labelOfNode(selected);
-            normalizedFocus = svc.normalizePublic(focus);
+            normalizedFocus = TvAccessibilityService.normalizeText(focus);
         } finally {
             for (AccessibilityNodeInfo node : nodes) node.recycle();
         }
@@ -175,10 +177,34 @@ final class WaitFor {
         return null;
     }
 
+    /** Takes the reference frame for screenChanged before the action being waited for. */
+    void baseline() throws InterruptedException {
+        if (!needsFrame) return;
+        sampleFrame(5000);
+        previous = null;
+    }
+
+    /** One immediate look, without waiting. */
+    boolean holds() throws InterruptedException {
+        if (needsFrame) sampleFrame(5000);
+        observe();
+        return satisfied() != null;
+    }
+
+    /** The names of the conditions, without their values. */
+    String keys() {
+        List<String> names = new ArrayList<>();
+        List<Group> all = new ArrayList<>(alternatives);
+        all.add(0, required);
+        for (Group group : all) names.addAll(group.names);
+        return String.join(", ", names);
+    }
+
     JSONObject run() throws Exception {
         long start = SystemClock.uptimeMillis(), deadline = start + timeout;
         long remaining = timeout;
         while (remaining > 0) {
+            Abort.check();
             polls++;
             if (needsFrame) sampleFrame(remaining);
             observe();
@@ -191,7 +217,7 @@ final class WaitFor {
                 return data;
             }
             if (now >= deadline) break;
-            Thread.sleep(Math.min(interval, deadline - now));
+            Abort.sleep(Math.min(interval, deadline - now));
             remaining = deadline - SystemClock.uptimeMillis();
         }
         List<String> groups = new ArrayList<>();

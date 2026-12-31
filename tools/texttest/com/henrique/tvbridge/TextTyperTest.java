@@ -276,6 +276,7 @@ public class TextTyperTest {
         fallbacks();
         midway();
         inputMethod();
+        ensure();
         System.out.println("TextTyperTest: " + checks + " checks passed");
     }
 
@@ -532,5 +533,70 @@ public class TextTyperTest {
         data = type(tv, "chris");
         check(data.get("via").equals("setText")
                 && data.get("inputMethodUnavailable").equals("no focused text editor"), "no editor");
+    }
+
+    private static Map<String, Object> ensure(Tv tv, String text) throws Exception {
+        return TextTyper.ensure(tv, text, false, true);
+    }
+
+    private static String ensureError(Tv tv, String text) {
+        try {
+            ensure(tv, text);
+        } catch (Exception e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("no error");
+    }
+
+    private static void ensure() throws Exception {
+        Tv ime = editing("old");
+        Map<String, Object> first = TextTyper.ensure(ime, "Coração", true, true);
+        check(first.get("via").equals("inputMethod") && ime.field.value.equals("Coração")
+                && ime.editor.actions == 1 && first.get("submitted").equals(true),
+                "ensure by input method, editor action");
+        ensure(ime, "Coração");
+        check(ime.editor.commits == 1, "repeat commits nothing");
+
+        Tv tv = focused("old search");
+        Map<String, Object> data = ensure(tv, "chris");
+        check(tv.field.value.equals("chris") && data.get("verified").equals(true)
+                && data.get("alreadyPresent").equals(false), "replaced");
+        int presses = tv.presses;
+        data = ensure(tv, "chris");
+        check(data.get("alreadyPresent").equals(true) && tv.presses == presses
+                && tv.field.sets == 0 && tv.field.value.equals("chris"), "repeat types nothing");
+        check(!data.containsKey("typed"), "text not echoed");
+
+        tv = focused("");
+        data = ensure(tv, "Coração");
+        check(data.get("via").equals("setText") && tv.field.value.equals("Coração"), "accents");
+
+        tv = new Tv(); // Unreadable: never type blind.
+        String message = ensureError(tv, "segredo");
+        check(message.contains("nothing was typed") && !message.contains("segredo")
+                && tv.blind.length() == 0 && !tv.calls.contains("keys"), "unreadable");
+
+        tv = focused("");
+        tv.field.password = true;
+        check(ensureError(tv, "1234").contains("password") && tv.field.value.isEmpty(), "password");
+
+        tv = new Tv();
+        tv.adb = false;
+        tv.keyboard = true;
+        tv.field = new FakeField("old");
+        data = ensure(tv, "abc");
+        check(tv.field.value.equals("abc") && data.get("via").equals("keyboard"), "keyboard");
+        ensure(tv, "abc");
+        check(tv.field.value.equals("abc"), "keyboard not duplicated");
+
+        tv = new Tv(); // The keyboard cannot produce the accent: not exact, so an error.
+        tv.adb = false;
+        tv.keyboard = true;
+        tv.field = new FakeField("");
+        check(ensureError(tv, "ação").contains("does not hold exactly"), "inexact");
+
+        tv = focused("chris");
+        data = TextTyper.ensure(tv, "chris", true, true);
+        check(data.get("submitted").equals(true) && tv.field.value.equals("chris"), "submit");
     }
 }

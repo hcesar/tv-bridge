@@ -163,6 +163,8 @@ public final class RemotePilot {
 
     private void dispatch(JSONArray commands, Thread owner) throws Exception {
         long received = SystemClock.elapsedRealtime();
+        // A key the person presses from now on also stops the batches still queued.
+        long abortGeneration = Abort.generation();
         String resultPath = "/r/" + roomId() + "/result";
         for (int i = 0; i < commands.length() && thread == owner; ) {
             JSONObject first = commands.getJSONObject(i);
@@ -190,7 +192,7 @@ public final class RemotePilot {
                                     "skipped: the batch expired in queue"));
                         }
                     } else {
-                        results = CommandExecutor.executeBatch(context, batch);
+                        results = CommandExecutor.executeBatch(context, batch, abortGeneration);
                     }
                     JSONObject head = results.getJSONObject(0);
                     head.put("tvQueueMs", queued);

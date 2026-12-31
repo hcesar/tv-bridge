@@ -33,7 +33,10 @@ final class TvTextScreen implements TextTyper.Screen {
         return new TextTyper.Keys() {
             @Override
             public void press(boolean shift, int... codes) throws TextTyper.KeyFailure {
-                try {
+                Abort.check();
+                int[] own = java.util.Arrays.copyOf(codes, codes.length + (shift ? 1 : 0));
+                if (shift) own[codes.length] = 59; // SHIFT_LEFT
+                try (Abort.AutoCloseableKey injecting = Abort.ownKeys(own)) {
                     adb.press(shift, codes);
                 } catch (AdbClient.AdbException e) {
                     throw new TextTyper.KeyFailure(e.getMessage(), e.notRun);
@@ -63,7 +66,7 @@ final class TvTextScreen implements TextTyper.Screen {
 
     @Override
     public void sleep(long ms) throws InterruptedException {
-        Thread.sleep(ms);
+        Abort.sleep(ms);
     }
 
     @Override

@@ -25,10 +25,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -43,7 +47,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.16";
+    public static final String VERSION = "1.17";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -59,30 +63,58 @@ public final class CommandExecutor {
 
     private CommandExecutor() {}
 
+    /** Commands that only look at the TV or at stored shortcuts. */
+    private static final Set<String> READ_ONLY = new HashSet<>(Arrays.asList(
+            "state", "read_screen", "read_windows", "screenshot", "probe_intents",
+            "save_shortcut", "list_shortcuts", "delete_shortcut", "export_shortcuts",
+            "import_shortcuts"));
+    /** Commands that act on the screen; a batch with one of them is an automation. */
+    private static final Set<String> ACTING = new HashSet<>(Arrays.asList(
+            "open_app", "open_url", "click_text", "click_xy", "swipe", "click_focused",
+            "set_text", "type_keyboard", "type_text", "ensure_text", "key", "media",
+            "shortcut", "run_shortcut"));
+
     /**
      * Executa a lista em sequência. Depois do primeiro erro os demais voltam com
      * skipped, sem executar; um id já executado volta com duplicate. Cada comando
      * tem um resultado, para o cliente não esperar por ids que nunca virão.
      */
     public static JSONArray executeBatch(Context context, JSONArray commands) {
+        return executeBatch(context, commands, Abort.generation());
+    }
+
+    /**
+     * Executa a lista em sequência; para no primeiro erro. {@code received} is the abort
+     * generation when the batch arrived: a key pressed since then stops it.
+     */
+    static JSONArray executeBatch(Context context, JSONArray commands, long received) {
         JSONArray results = new JSONArray();
         String failed = null;
+        boolean automation = false;
         for (int i = 0; i < commands.length(); i++) {
-            JSONObject cmd = unwrap(commands.optJSONObject(i));
-            String id = cmd.optString("id", "");
-            JSONObject result;
-            // Checked even after a failure: "skipped" would wrongly say it never ran.
-            if (!id.isEmpty() && (failed == null ? !claimId(context, id) : seenId(context, id))) {
-                result = notRun(cmd, "duplicate",
-                        "duplicate command id: already executed, not run again");
-            } else if (failed != null) {
-                result = notRun(cmd, "skipped",
-                        "skipped: an earlier command in this batch failed (" + failed + ")");
-            } else {
-                result = executeOne(context, cmd, 0);
+            automation |= ACTING.contains(unwrap(commands.optJSONObject(i)).optString("cmd"));
+        }
+        if (automation) Abort.begin(received);
+        try {
+            for (int i = 0; i < commands.length(); i++) {
+                JSONObject cmd = unwrap(commands.optJSONObject(i));
+                String id = cmd.optString("id", "");
+                JSONObject result;
+                // Checked even after a failure: "skipped" would wrongly say it never ran.
+                if (!id.isEmpty() && (failed == null ? !claimId(context, id) : seenId(context, id))) {
+                    result = notRun(cmd, "duplicate",
+                            "duplicate command id: already executed, not run again");
+                } else if (failed != null) {
+                    result = notRun(cmd, "skipped",
+                            "skipped: an earlier command in this batch failed (" + failed + ")");
+                } else {
+                    result = executeOne(context, cmd, 0);
+                }
+                results.put(result);
+                if (failed == null && !result.optBoolean("ok")) failed = id;
             }
-            results.put(result);
-            if (failed == null && !result.optBoolean("ok")) failed = id;
+        } finally {
+            if (automation) Abort.end();
         }
         return results;
     }
@@ -127,25 +159,118 @@ public final class CommandExecutor {
         long started = SystemClock.uptimeMillis();
         String name = cmd.optString("cmd", "");
         JSONObject result = new JSONObject();
+        Gate.Found warning = null;
         try {
             result.put("id", cmd.optString("id", ""));
             result.put("cmd", name);
+            boolean acts = !READ_ONLY.contains(name);
+            if (depth == 0) {
+                cmd.remove(IN_SHORTCUT);
+                cmd.remove(HIDE_LABEL);
+            }
+            if (acts) Abort.check();
+            warning = guard(cmd, depth);
             JSONObject data = dispatch(context, cmd, depth);
+            // Pressed while this command ran: say so instead of reporting success.
+            if (acts) Abort.check();
             result.put("ok", true);
             result.put("data", data);
         } catch (Exception e) {
             try {
                 result.put("ok", false);
                 result.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+                if (e instanceof Abort.Aborted || Abort.aborted() && !READ_ONLY.contains(name)) {
+                    result.put("code", CommandError.ABORTED);
+                    result.put("error", Abort.MESSAGE);
+                }
+                if (e instanceof CommandError) {
+                    CommandError error = (CommandError) e;
+                    result.put("code", error.code);
+                    Iterator<String> keys = error.fields.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        result.put(key, error.fields.get(key));
+                    }
+                    if (CommandError.NEEDS_USER.equals(error.code)) cmd.put(HIDE_LABEL, true);
+                }
             } catch (Exception ignored) {}
         }
         try {
+            // Not blocked (the person's own remote app uses these), but never silent.
+            if (warning != null && !result.has("needsUser")) {
+                result.put("needsUser", CommandError.describe(warning, foreground()));
+            }
             result.put("ms", SystemClock.uptimeMillis() - started);
             result.put("screen", screenSummary(cmd));
         } catch (Exception ignored) {}
         RemotePilot.get(context).noteCommand(
                 name + " -> " + (result.optBoolean("ok") ? "ok" : "error"));
         return result;
+    }
+
+    // ---------- screens that need the person (see Gate) ----------
+
+    private static String foreground() {
+        TvAccessibilityService svc = TvAccessibilityService.instance;
+        return svc == null ? null : svc.foregroundPackage();
+    }
+
+    static Gate.Found screenGate(TvAccessibilityService svc) {
+        AccessibilityNodeInfo root = svc == null ? null : svc.getRootInActiveWindow();
+        if (root == null) return null;
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        svc.collectPublic(root, all);
+        List<Gate.Node> nodes = new ArrayList<>();
+        for (AccessibilityNodeInfo node : all) {
+            if (!node.isVisibleToUser()) continue;
+            nodes.add(new Gate.Node(node.getText(), node.getContentDescription(),
+                    node.isEditable(), node.isPassword()));
+        }
+        return Gate.screen(nodes);
+    }
+
+    /**
+     * Throws when the command would cross a gate on its own; returns a gate that is only
+     * reported. Inside a shortcut every click, OK and typing is blocked. Outside, only the
+     * semantic commands that an agent uses are; click_xy, key and type_text are how the
+     * person drives the TV from TV Remote.
+     */
+    private static Gate.Found guard(JSONObject cmd, int depth) throws Exception {
+        String name = cmd.optString("cmd", "");
+        String key = "key".equals(name) ? cmd.optString("key", "").toLowerCase(Locale.ROOT) : "";
+        boolean semantic = name.equals("click_text") || name.equals("click_focused")
+                || name.equals("ensure_text") || name.equals("set_text")
+                || name.equals("type_keyboard");
+        boolean explicit = name.equals("click_xy") || name.equals("type_text")
+                || key.matches("ok|[0-9]+|[a-z]|space|delete|enter");
+        if (!semantic && !explicit) return null;
+        TvAccessibilityService svc = TvAccessibilityService.instance;
+        Gate.Found found = screenGate(svc);
+        if (found == null) return null;
+        // Purchases cannot be confirmed away.
+        boolean confirmed = depth == 0 && cmd.optBoolean("userConfirmed")
+                && !found.type.equals(Gate.PURCHASE);
+        if (confirmed) return null;
+        if (depth > 0 || semantic) throw CommandError.needsUser(found, svc.foregroundPackage());
+        return found;
+    }
+
+    /** Refuses to activate a buy, rent or subscribe control. */
+    private static void refusePurchase(TvAccessibilityService svc, AccessibilityNodeInfo node)
+            throws Exception {
+        if (node == null) return;
+        List<AccessibilityNodeInfo> subtree = new ArrayList<>();
+        svc.collectPublic(node, subtree);
+        // A small subtree is the button's own text; a big one is a row or a page.
+        int count = subtree.size() <= 8 ? subtree.size() : 1;
+        String app = svc.foregroundPackage();
+        for (int i = 0; i < count; i++) {
+            String label = TvAccessibilityService.labelOfNode(subtree.get(i));
+            if (Gate.isPurchaseAction(label, app)) {
+                throw CommandError.needsUser(new Gate.Found(Gate.PURCHASE,
+                        label.length() > 60 ? label.substring(0, 60) : label), app);
+            }
+        }
     }
 
     private static JSONObject dispatch(Context context, JSONObject cmd, int depth) throws Exception {
@@ -160,16 +285,18 @@ public final class CommandExecutor {
             case "click_text": return clickText(cmd);
             case "click_xy": return clickXy(cmd);
             case "swipe": return swipe(cmd);
-            case "click_focused": return clickFocused();
+            case "click_focused": return clickFocused(cmd);
             case "set_text": return setText(cmd);
             case "type_keyboard": return typeKeyboard(cmd);
             case "type_text": return typeText(cmd);
             case "key": return key(cmd);
             case "volume": return volume(context, cmd);
             case "media": return media(context, cmd);
+            case "ensure_text": return ensureText(cmd);
+            case "probe_intents": return ProbeIntents.run(context, cmd);
             case "wait": {
                 long ms = Math.min(30000, Math.max(0, cmd.optLong("ms", 0)));
-                Thread.sleep(ms);
+                Abort.sleep(ms);
                 return new JSONObject().put("waitedMs", ms);
             }
             case "wait_for": return new WaitFor(requireService(), cmd).run();
@@ -229,7 +356,8 @@ public final class CommandExecutor {
             AccessibilityNodeInfo focused = svc == null ? null : svc.focusedNode();
             String digits = typedDigits(cmd);
             if (digits.length() > 1 || cmd.optBoolean(HIDE_LABEL)) return summary;
-            boolean typing = "key".equals(cmd.optString("cmd"))
+            boolean typing = "ensure_text".equals(cmd.optString("cmd"))
+                    || "key".equals(cmd.optString("cmd"))
                     && cmd.optString("key").toLowerCase(Locale.ROOT).matches(TYPING_KEYS);
             summary.put("focusedLabel", focused == null ? JSONObject.NULL
                     : digits.isEmpty() && !typing ? TvAccessibilityService.labelOfNode(focused)
@@ -240,6 +368,9 @@ public final class CommandExecutor {
 
     /** Set on a run_shortcut command whose steps type a digit sequence. */
     private static final String HIDE_LABEL = "_hideFocusedLabel";
+
+    /** Set on every step run by run_shortcut. */
+    private static final String IN_SHORTCUT = "_inShortcut";
 
     /** The digits a key command types, or "" for any other command. */
     private static String typedDigits(JSONObject cmd) {
@@ -328,7 +459,7 @@ public final class CommandExecutor {
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 context.startActivity(intent);
-                Thread.sleep(1200);
+                Abort.sleep(1200);
                 return new JSONObject().put("opened", candidate);
             }
         }
@@ -358,7 +489,7 @@ public final class CommandExecutor {
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(intent);
-        Thread.sleep(1500);
+        Abort.sleep(1500);
         return new JSONObject().put("openedUrl", url);
     }
 
@@ -423,10 +554,142 @@ public final class CommandExecutor {
             }
         }
         if (found == null) throw new Exception("não achei elemento clicável com \"" + text + "\"");
-        String label = TvAccessibilityService.labelOfNode(found);
-        if (!svc.clickNodePublic(found)) throw new Exception("clique falhou em " + label);
-        Thread.sleep(800);
-        return new JSONObject().put("clicked", label);
+        return click(svc, found, cmd);
+    }
+
+    /**
+     * Activates a node, in this order: ACTION_CLICK; when that is refused or changes
+     * nothing visible, ACTION_FOCUS and a real DPAD_CENTER; and, only if ACTION_CLICK was
+     * refused, a tap at its coordinates.
+     */
+    private static JSONObject click(TvAccessibilityService svc, AccessibilityNodeInfo node,
+                                    JSONObject cmd) throws Exception {
+        String label = TvAccessibilityService.labelOfNode(node);
+        AccessibilityNodeInfo target = node;
+        while (target != null && !target.isClickable()) target = target.getParent();
+        refusePurchase(svc, node);
+        if (target != null && target != node) refusePurchase(svc, target);
+        // A second activation of a search field could submit it or move away.
+        boolean fallback = cmd.optBoolean("fallback", true) && !node.isEditable()
+                && (target == null || !target.isEditable());
+        String before = fallback ? signature(svc) : null;
+        JSONObject data = new JSONObject().put("clicked", label);
+        Abort.check();
+        boolean accepted = target != null
+                && target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        if (!fallback) {
+            if (!accepted) tap(svc, node, label);
+            Abort.sleep(800);
+            return data.put("via", accepted ? "actionClick" : "tap");
+        }
+        if (accepted && changed(svc, before, 2000)) {
+            return data.put("via", "actionClick").put("changed", true);
+        }
+        String skipped = focusOk(svc, target != null ? target : node);
+        if (skipped == null) {
+            boolean moved = changed(svc, before, 1500);
+            if (moved || accepted) return data.put("via", "focusOk").put("changed", moved);
+        }
+        if (skipped != null) data.put("focusOkSkipped", skipped);
+        // An accepted click is never repeated as a tap: it could act twice.
+        if (accepted) return data.put("via", "actionClick").put("changed", false);
+        Abort.check();
+        tap(svc, node, label);
+        Abort.sleep(800);
+        return data.put("via", "tap").put("changed", !signature(svc).equals(before));
+    }
+
+    private static void tap(TvAccessibilityService svc, AccessibilityNodeInfo node, String label)
+            throws Exception {
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        android.util.DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+        int x = Math.max(10, Math.min(dm.widthPixels - 10, b.centerX()));
+        int y = Math.max(10, Math.min(dm.heightPixels - 10, b.centerY()));
+        if (!svc.tapAtPublic(x, y)) throw new Exception("clique falhou em " + label);
+    }
+
+    /** True as soon as the screen differs from {@code before}; then settles to 800 ms. */
+    private static boolean changed(TvAccessibilityService svc, String before, long timeoutMs)
+            throws Exception {
+        long start = SystemClock.uptimeMillis();
+        while (SystemClock.uptimeMillis() - start < timeoutMs) {
+            Abort.sleep(200);
+            if (!signature(svc).equals(before)) {
+                Abort.sleep(Math.max(0, start + 800 - SystemClock.uptimeMillis()));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** What can be observed about the screen: the tree, the windows and the media state. */
+    private static String signature(TvAccessibilityService svc) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(svc.foregroundPackage()).append(svc.windowsPublic().size());
+        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        if (root != null) svc.collectPublic(root, all);
+        Rect b = new Rect();
+        for (AccessibilityNodeInfo node : all) {
+            node.getBoundsInScreen(b);
+            sb.append('\n').append(node.getText()).append('|').append(node.getContentDescription())
+                    .append(b.left).append(',').append(b.top).append(',').append(b.right)
+                    .append(',').append(b.bottom).append(node.isFocused())
+                    .append(node.isSelected()).append(node.isChecked()).append(node.isEnabled());
+        }
+        JSONArray media = mediaSessionsJson(svc);
+        for (int i = 0; i < media.length(); i++) {
+            JSONObject session = media.optJSONObject(i);
+            sb.append(session.optString("package")).append(session.optString("state"))
+                    .append(session.optString("title"));
+        }
+        return sb.toString();
+    }
+
+    /** Focuses the node and presses a real OK on it. Null when sent, else why not. */
+    private static String focusOk(TvAccessibilityService svc, AccessibilityNodeInfo node)
+            throws Exception {
+        AccessibilityNodeInfo target = node;
+        for (int level = 0; target != null && level < 3 && !target.isFocusable(); level++) {
+            target = target.getParent();
+        }
+        if (target == null || !target.isFocusable()) return "no focusable node";
+        if (!target.refresh()) return "the node is gone";
+        if (!target.isFocused()) {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            Abort.sleep(200);
+        }
+        if (!target.refresh() || !target.isFocused()) {
+            AccessibilityNodeInfo focused = svc.focusedNode();
+            if (focused == null || !sameControl(focused, target)) return "focus did not land on it";
+        }
+        refusePurchase(svc, target);
+        Abort.check();
+        return realOk(svc) ? null
+                : "no real OK key (needs Android 13+ or the paired ADB)";
+    }
+
+    private static boolean sameControl(AccessibilityNodeInfo a, AccessibilityNodeInfo b) {
+        Rect x = new Rect();
+        Rect y = new Rect();
+        a.getBoundsInScreen(x);
+        b.getBoundsInScreen(y);
+        return x.equals(y) && TvAccessibilityService.labelOfNode(a)
+                .equals(TvAccessibilityService.labelOfNode(b));
+    }
+
+    /** DPAD_CENTER as a key: the global action, else {@code input} over the paired ADB. */
+    private static boolean realOk(TvAccessibilityService svc) {
+        try (Abort.AutoCloseableKey own = Abort.ownKeys(KeyMap.DPAD_CENTER)) {
+            if (svc.performGlobalAction(20)) return true; // GLOBAL_ACTION_DPAD_CENTER
+            try (TextTyper.Keys keys = new TvTextScreen(svc).keys()) {
+                keys.press(false, KeyMap.DPAD_CENTER);
+                return true;
+            } catch (TextTyper.KeyFailure e) {
+                return false;
+            }
+        }
     }
 
     /** Toque por coordenada: {x,y} absolutos ou {nx,ny} fração da tela (0..1).
@@ -446,9 +709,32 @@ public final class CommandExecutor {
             throw new Exception("click_xy fora da tela: " + x + "," + y
                     + " (" + dm.widthPixels + "x" + dm.heightPixels + ")");
         }
+        // TV Remote taps are the person's own; agent taps outside shortcuts are too.
+        if (cmd.optBoolean(IN_SHORTCUT)) refusePurchase(svc, nodeAt(svc, x, y));
         if (!svc.tapAtPublic(x, y)) throw new Exception("gesto de toque recusado");
-        Thread.sleep(cmd.optBoolean("quickTap") ? 110 : 800);
+        Abort.sleep(cmd.optBoolean("quickTap") ? 110 : 800);
         return new JSONObject().put("tapped", x + "," + y);
+    }
+
+    /** The smallest visible control containing the point. */
+    private static AccessibilityNodeInfo nodeAt(TvAccessibilityService svc, int x, int y) {
+        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+        if (root == null) return null;
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        svc.collectPublic(root, all);
+        AccessibilityNodeInfo best = null;
+        long bestArea = Long.MAX_VALUE;
+        Rect b = new Rect();
+        for (AccessibilityNodeInfo node : all) {
+            if (!node.isClickable() && !node.isFocusable()) continue;
+            node.getBoundsInScreen(b);
+            long area = (long) b.width() * b.height();
+            if (b.contains(x, y) && area < bestArea) {
+                best = node;
+                bestArea = area;
+            }
+        }
+        return best;
     }
 
     private static JSONObject swipe(JSONObject cmd) throws Exception {
@@ -461,18 +747,15 @@ public final class CommandExecutor {
         if (!svc.swipePublic(x1, y1, x2, y2, cmd.optInt("ms", 350))) {
             throw new Exception("gesto de arrastar recusado");
         }
-        Thread.sleep(800);
+        Abort.sleep(800);
         return new JSONObject().put("swiped", x1 + "," + y1 + "->" + x2 + "," + y2);
     }
 
-    private static JSONObject clickFocused() throws Exception {
+    private static JSONObject clickFocused(JSONObject cmd) throws Exception {
         TvAccessibilityService svc = requireService();
         AccessibilityNodeInfo focused = svc.focusedNode();
         if (focused == null) throw new Exception("nenhum elemento focado");
-        String label = TvAccessibilityService.labelOfNode(focused);
-        if (!svc.clickNodePublic(focused)) throw new Exception("clique no focado falhou: " + label);
-        Thread.sleep(800);
-        return new JSONObject().put("clicked", label);
+        return click(svc, focused, cmd);
     }
 
     private static JSONObject setText(JSONObject cmd) throws Exception {
@@ -488,7 +771,7 @@ public final class CommandExecutor {
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         boolean ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
         if (!ok) throw new Exception("ACTION_SET_TEXT recusado pelo app");
-        Thread.sleep(600);
+        Abort.sleep(600);
         JSONObject data = new JSONObject().put("typed", text);
         if (cmd.optBoolean("submit", false)) {
             // Enter do IME via ação de acessibilidade (API 30+); nem todo app aceita.
@@ -498,7 +781,7 @@ public final class CommandExecutor {
                         AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
             } catch (Exception ignored) {}
             data.put("submitted", submitted);
-            Thread.sleep(800);
+            Abort.sleep(800);
         }
         return data;
     }
@@ -510,6 +793,7 @@ public final class CommandExecutor {
         if (text.isEmpty()) throw new Exception("type_keyboard precisa de {text}");
         StringBuilder typed = new StringBuilder();
         for (char ch : text.toLowerCase(Locale.ROOT).toCharArray()) {
+            Abort.check();
             String want = ch == ' ' ? "espaco" : svc.normalizePublic(String.valueOf(ch));
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root == null) throw new Exception("sem janela ativa");
@@ -526,15 +810,15 @@ public final class CommandExecutor {
             }
             if (keyNode == null) {
                 throw new Exception("tecla não encontrada no teclado: '" + ch
-                        + "' (digitado até aqui: " + typed + ")");
+                        + "' (typed so far: " + typed.length() + " characters)");
             }
             if (!svc.clickNodePublic(keyNode)) {
                 throw new Exception("clique na tecla '" + ch + "' falhou");
             }
             typed.append(ch);
-            Thread.sleep(300);
+            Abort.sleep(300);
         }
-        Thread.sleep(600);
+        Abort.sleep(600);
         return new JSONObject().put("typed", typed.toString());
     }
 
@@ -546,6 +830,14 @@ public final class CommandExecutor {
                 cmd.optBoolean("submit", false), cmd.optBoolean("append", false),
                 cmd.optBoolean("keyEvents", true), cmd.optBoolean("inputMethod", true),
                 cmd.isNull("clear") ? null : cmd.getBoolean("clear")));
+    }
+
+    /** Makes the field hold exactly the text; repeating it types nothing. */
+    private static JSONObject ensureText(JSONObject cmd) throws Exception {
+        Object text = cmd.opt("text");
+        return new JSONObject(TextTyper.ensure(new TvTextScreen(requireService()),
+                text instanceof String ? (String) text : null,
+                cmd.optBoolean("submit", false), cmd.optBoolean("keyEvents", true)));
     }
 
     private static JSONObject key(JSONObject cmd) throws Exception {
@@ -561,7 +853,11 @@ public final class CommandExecutor {
             case "down": ok = dpad(svc, 17, android.view.View.FOCUS_DOWN); break;
             case "left": ok = dpad(svc, 18, android.view.View.FOCUS_LEFT); break;
             case "right": ok = dpad(svc, 19, android.view.View.FOCUS_RIGHT); break;
-            case "ok": ok = dpad(svc, 20, -1); break;                                 // GLOBAL_ACTION_DPAD_CENTER
+            case "ok":
+                // Same rule as the click commands, whoever presses it from a shortcut.
+                if (cmd.optBoolean(IN_SHORTCUT)) refusePurchase(svc, svc.focusedNode());
+                ok = dpad(svc, 20, -1); // GLOBAL_ACTION_DPAD_CENTER
+                break;
             case "play_pause": return mediaKey(svc);
             default: throw new Exception("tecla desconhecida: " + keyName);
         }
@@ -609,6 +905,7 @@ public final class CommandExecutor {
         // What this command already put in the current field (masked fields cannot be read).
         StringBuilder inField = new StringBuilder();
         for (int i = 0; i < digits.length(); i++) {
+            Abort.check();
             char digit = digits.charAt(i);
             if (typeIntoFocusedField(svc, digit, inField)) {
                 usedField = true;
@@ -617,7 +914,7 @@ public final class CommandExecutor {
                 inField.setLength(0);
             } else if (clickKeypadDigit(svc, digit)) {
                 // Field and paste paths already wait for verification. Keep keypad debounce.
-                Thread.sleep(300);
+                Abort.sleep(300);
                 usedKeypad = true;
                 inField.setLength(0);
             } else {
@@ -668,7 +965,7 @@ public final class CommandExecutor {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
         if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false;
-        Thread.sleep(200);
+        Abort.sleep(200);
         // A field that is gone (e.g. the PIN was submitted) cannot be re-read.
         if (field.refresh()) {
             String after = fieldText(field);
@@ -722,7 +1019,7 @@ public final class CommandExecutor {
             int length = fieldText(field).length();
             int selected = Math.abs(field.getTextSelectionEnd() - field.getTextSelectionStart());
             if (!field.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return false;
-            Thread.sleep(300);
+            Abort.sleep(300);
             // A field that is gone (e.g. the PIN was submitted) cannot be re-read.
             return !field.refresh()
                     || maskedChange(length, fieldText(field).length(), length - selected + 1);
@@ -802,7 +1099,10 @@ public final class CommandExecutor {
     /** D-pad de verdade via ação global (Android 13+); antes, busca de foco direcional. */
     private static boolean dpad(TvAccessibilityService svc, int globalAction, int focusDirection) {
         // Ação global de D-pad é Android 13+, mas alguns fabricantes aceitam antes.
-        if (svc.performGlobalAction(globalAction)) return true;
+        // The global action codes map to DPAD_UP (19) .. DPAD_CENTER (23).
+        try (Abort.AutoCloseableKey own = Abort.ownKeys(globalAction + 3)) {
+            if (svc.performGlobalAction(globalAction)) return true;
+        }
         if (focusDirection == -1) { // ok
             AccessibilityNodeInfo focused = svc.focusedNode();
             return focused != null && svc.clickNodePublic(focused);
@@ -866,7 +1166,7 @@ public final class CommandExecutor {
                     new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
             controller.dispatchMediaButtonEvent(
                     new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
-            Thread.sleep(500);
+            Abort.sleep(500);
             return new JSONObject().put("key", "play_pause").put("via", "mediaSession");
         }
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
@@ -874,7 +1174,7 @@ public final class CommandExecutor {
             AccessibilityNodeInfo button = svc.findClickableByText(root, "pause");
             if (button == null) button = svc.findClickableByText(root, "play");
             if (button != null && svc.clickNodePublic(button)) {
-                Thread.sleep(500);
+                Abort.sleep(500);
                 return new JSONObject().put("key", "play_pause").put("via", "botaoNaTela");
             }
         }
@@ -925,7 +1225,7 @@ public final class CommandExecutor {
             case "previous": controller.getTransportControls().skipToPrevious(); break;
             default: throw new Exception("ação de mídia desconhecida: " + action);
         }
-        Thread.sleep(600);
+        Abort.sleep(600);
         return new JSONObject().put("action", action)
                 .put("package", controller.getPackageName())
                 .put("sessions", mediaSessionsJson(context));
@@ -949,7 +1249,7 @@ public final class CommandExecutor {
                     }
                 }
             }
-            Thread.sleep(500);
+            Abort.sleep(500);
         }
         throw new Exception("texto \"" + text + "\" não apareceu em " + timeout + "ms");
     }
@@ -965,6 +1265,7 @@ public final class CommandExecutor {
         }
         if (svc.isAutoRunning()) throw new Exception("já há uma automação rodando");
         CountDownLatch latch = new CountDownLatch(1);
+        long generation = Abort.generation();
         boolean[] ok = {false};
         String[] message = {""};
         svc.autoDoneListener = (success, msg) -> {
@@ -976,18 +1277,30 @@ public final class CommandExecutor {
             case "search_play": {
                 String query = cmd.optString("query", "").trim();
                 if (query.isEmpty()) throw new Exception("search_play precisa de {query}");
-                svc.postToMain(() -> svc.searchAndPlayOnMax(query));
+                svc.postToMain(() -> {
+                    if (generation == Abort.generation()) svc.searchAndPlayOnMax(query);
+                });
                 break;
             }
             case "resume_continue_watching":
-                svc.postToMain(() -> svc.playOnMax(""));
+                svc.postToMain(() -> {
+                    if (generation == Abort.generation()) svc.playOnMax("");
+                });
                 break;
             default:
                 svc.autoDoneListener = null;
                 throw new Exception("atalho desconhecido: " + action);
         }
-        boolean finished = latch.await(90, TimeUnit.SECONDS);
+        long deadline = SystemClock.uptimeMillis() + 90000;
+        boolean finished = false;
+        while (!finished && SystemClock.uptimeMillis() < deadline) {
+            finished = latch.await(200, TimeUnit.MILLISECONDS);
+            if (Abort.aborted()) break;
+        }
         svc.autoDoneListener = null;
+        Abort.check();
+        Gate.Found gate = svc.autoGate();
+        if (gate != null) throw CommandError.needsUser(gate, svc.foregroundPackage());
         if (!finished) throw new Exception("automação não terminou em 90s");
         JSONObject data = new JSONObject()
                 .put("action", action)
@@ -1021,6 +1334,7 @@ public final class CommandExecutor {
                     || stepCmd.equals("delete_shortcut") || stepCmd.equals("run_shortcut")) {
                 throw new Exception("passo inválido no atalho: " + stepCmd);
             }
+            checkStep(step, i);
         }
         JSONObject stored = new JSONObject()
                 .put("description", cmd.optString("description", ""))
@@ -1036,20 +1350,66 @@ public final class CommandExecutor {
         if (stored == null) throw new Exception("shortcut not found: " + name);
         JSONArray steps = storedSteps(stored);
         substituteParams(steps, shortcutParams(cmd));
-        JSONArray stepResults = new JSONArray();
+        // Validate everything before touching the TV.
+        List<StepPolicy> policies = new ArrayList<>();
         for (int i = 0; i < steps.length(); i++) {
-            JSONObject step = steps.getJSONObject(i);
-            if (!step.has("id")) step.put("id", name + "-" + (i + 1));
-            if (typedDigits(step).length() > 1) cmd.put(HIDE_LABEL, true);
-            JSONObject result = executeOne(context, step, depth + 1);
-            stepResults.put(result);
-            if (!result.optBoolean("ok")) {
-                JSONObject data = new JSONObject()
-                        .put("shortcut", name).put("stepResults", stepResults);
-                throw new Exception("atalho " + name + " parou no passo " + (i + 1)
-                        + ": " + result.optString("error") + " | " + data);
-            }
+            policies.add(checkStep(steps.getJSONObject(i), i));
         }
+        JSONArray stepResults = new JSONArray();
+        JSONArray failed = new JSONArray();
+        boolean typed = false;
+        try {
+            for (int i = 0; i < steps.length(); i++) {
+                Abort.check();
+                JSONObject step = steps.getJSONObject(i);
+                StepPolicy policy = policies.get(i);
+                if (!step.has("id")) step.put("id", name + "-" + (i + 1));
+                step.put(IN_SHORTCUT, true);
+                // From the first typing step on, results never carry field contents.
+                typed |= isTyping(step);
+                if (typed) {
+                    step.put(HIDE_LABEL, true);
+                    cmd.put(HIDE_LABEL, true);
+                }
+                JSONObject result = runStep(context, step, policy, i, depth);
+                if (typed) redact(result);
+                stepResults.put(result);
+                if (result.optBoolean("ok")) continue;
+                String code = result.optString("code");
+                // Never retried nor skipped over: the person decides.
+                if (CommandError.ABORTED.equals(code) || CommandError.NEEDS_USER.equals(code)) {
+                    throw stoppedShortcut(name, i, result, stepResults);
+                }
+                if (policy.continueOnFail) {
+                    failed.put(i + 1);
+                    continue;
+                }
+                checkGate();
+                throw stoppedShortcut(name, i, result, stepResults);
+            }
+            // The last step may have landed on one of these screens.
+            checkGate();
+        } catch (Abort.Aborted e) {
+            throw new CommandError(CommandError.ABORTED, e.getMessage(), new JSONObject()
+                    .put("data", shortcutData(name, stepResults)));
+        } catch (CommandError e) {
+            if (!e.fields.has("data")) e.fields.put("data", shortcutData(name, stepResults));
+            throw e;
+        }
+        JSONObject data = shortcutData(name, stepResults);
+        if (failed.length() > 0) data.put("failedSteps", failed);
+        return data;
+    }
+
+    private static StepPolicy checkStep(JSONObject step, int index) throws Exception {
+        try {
+            return StepPolicy.of(step);
+        } catch (Exception e) {
+            throw new Exception("step " + (index + 1) + ": " + e.getMessage());
+        }
+    }
+
+    private static JSONObject shortcutData(String name, JSONArray stepResults) throws Exception {
         return new JSONObject().put("shortcut", name).put("stepResults", stepResults);
     }
 
@@ -1086,6 +1446,98 @@ public final class CommandExecutor {
             for (String key : keys) object.put(key, substituteParams(object.get(key), params));
         }
         return node;
+    }
+
+    private static void checkGate() throws Exception {
+        TvAccessibilityService svc = TvAccessibilityService.instance;
+        Gate.Found found = screenGate(svc);
+        if (found != null) throw CommandError.needsUser(found, svc.foregroundPackage());
+    }
+
+    private static Exception stoppedShortcut(String name, int index, JSONObject result,
+                                             JSONArray stepResults) throws Exception {
+        String message = "atalho " + name + " parou no passo " + (index + 1) + ": "
+                + result.optString("error") + " | " + shortcutData(name, stepResults);
+        String code = result.optString("code");
+        if (code.isEmpty()) return new Exception(message);
+        JSONObject fields = new JSONObject().put("data", shortcutData(name, stepResults));
+        if (result.has("needsUser")) fields.put("needsUser", result.get("needsUser"));
+        return new CommandError(code, message, fields);
+    }
+
+    /** One step with its expect and retries. */
+    private static JSONObject runStep(Context context, JSONObject step, StepPolicy policy,
+                                      int index, int depth) throws Exception {
+        WaitFor expect = policy.expect == null ? null
+                : new WaitFor(requireService(), policy.expect);
+        // screenChanged compares with the screen as it was before the step.
+        if (expect != null) expect.baseline();
+        JSONObject result = null;
+        String expected = expect == null ? "none" : "notRun";
+        int attempts = 0;
+        boolean commandOk = false;
+        while (attempts <= policy.retry) {
+            if (attempts > 0) {
+                Abort.sleep(StepPolicy.RETRY_DELAY_MS);
+                // It worked, only slowly: doing it again would act on the new screen.
+                if (commandOk && expect.holds()) {
+                    expected = "ok";
+                    result.put("ok", true);
+                    result.remove("error");
+                    break;
+                }
+            }
+            attempts++;
+            result = executeOne(context, step, depth + 1);
+            commandOk = result.optBoolean("ok");
+            String code = result.optString("code");
+            if (CommandError.ABORTED.equals(code) || CommandError.NEEDS_USER.equals(code)) break;
+            if (commandOk && expect != null) {
+                try {
+                    expect.run();
+                    expected = "ok";
+                } catch (Abort.Aborted e) {
+                    throw e;
+                } catch (Exception e) {
+                    expected = "failed";
+                    // The full message quotes the conditions, which may hold typed text.
+                    result.put("ok", false);
+                    result.put("error", "expect not met in time: " + expect.keys());
+                }
+            }
+            if (result.optBoolean("ok")) break;
+        }
+        boolean ok = result.optBoolean("ok");
+        if (policy.declared || !ok) {
+            JSONObject report = new JSONObject().put("index", index + 1)
+                    .put("attempts", attempts).put("expect", expected);
+            if (!ok) report.put("onFail", policy.continueOnFail ? "continue" : "stop");
+            result.put("step", report);
+        }
+        return result;
+    }
+
+    private static boolean isTyping(JSONObject step) {
+        String cmd = step.optString("cmd");
+        return cmd.equals("type_text") || cmd.equals("ensure_text") || cmd.equals("set_text")
+                || cmd.equals("type_keyboard") || !typedDigits(step).isEmpty()
+                || cmd.equals("key") && step.optString("key").toLowerCase(Locale.ROOT)
+                        .matches(TYPING_KEYS);
+    }
+
+    /** Removes what was typed, and anything that could echo it, from a step result. */
+    private static void redact(JSONObject result) throws Exception {
+        // wait_for errors quote the conditions and the focused label.
+        if (result.optString("cmd").startsWith("wait_for") && result.has("error")) {
+            result.put("error", result.optString("error")
+                    .replaceAll("\"(?:[^\"\\\\]|\\\\.)*\"", "\"...\""));
+        }
+        JSONObject data = result.optJSONObject("data");
+        if (data == null) return;
+        for (String key : new String[]{"typed", "fieldText", "normalized", "skipped",
+                "focusedLabel", "satisfied"}) {
+            data.remove(key);
+        }
     }
 
     private static JSONObject listShortcuts(Context context) throws Exception {
