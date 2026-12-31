@@ -35,14 +35,11 @@ jobs:
 
       - name: Restore signing keystore (optional secret)
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSPHRASE: ${{ secrets.KEYSTORE_PASSPHRASE }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/debug.keystore
-            echo "Using KEYSTORE_BASE64 secret for signing."
-          else
-            echo "No KEYSTORE_BASE64 secret: a throwaway debug key will be generated."
-            echo "Releases signed with different keys cannot update each other."
+          if [ -n "$KEYSTORE_PASSPHRASE" ]; then
+            base64 -d ci/keystore.enc.b64 > /tmp/keystore.enc
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/keystore.enc -out app/debug.keystore -pass pass:"$KEYSTORE_PASSPHRASE"
           fi
 
       - name: Build APK
