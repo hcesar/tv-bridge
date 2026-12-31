@@ -2,15 +2,24 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "app/**"
+      - "tools/**"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
-        required: true
+        description: "Release tag (e.g. v1.3.0). Empty = derive from versionName in app/build.sh"
+        required: false
+        type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -18,22 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Android SDK packages
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "build-tools;34.0.0" "platforms;android-34" >/dev/null
-
-      - name: Generate launcher icons
-        run: |
-          python3 -m pip install --quiet pillow
-          python3 tools/make_icon.py
-
-      - name: Restore signing keystore (optional secret)
+      - name: Restore signing keystore
         env:
           KEYSTORE_PASSPHRASE: ${{ secrets.KEYSTORE_PASSPHRASE }}
         run: |
@@ -42,13 +42,27 @@ jobs:
             openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/keystore.enc -out app/debug.keystore -pass pass:"$KEYSTORE_PASSPHRASE"
           fi
 
-      - name: Build APK
+      - name: Build release APK
         run: bash app/build.sh
 
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: TV Bridge ${{ inputs.tag || github.ref_name }}
-          files: app/tv-bridge.apk
-          generate_release_notes: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            VERSION=$(grep -oE -- '--version-name [0-9]+\.[0-9]+(\.[0-9]+)?' app/build.sh | awk '{print $2}')
+            case "$VERSION" in
+              *.*.*) TAG="v$VERSION" ;;
+              *) TAG="v$VERSION.0" ;;
+            esac
+          fi
+          echo "Releasing $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" app/tv-bridge.apk --clobber
+          else
+            gh release create "$TAG" app/tv-bridge.apk \
+              --title "TV Bridge $TAG" \
+              --notes "TV Bridge $TAG — install manually (see README: this kind of app is not distributed through Google Play)."
+          fi
