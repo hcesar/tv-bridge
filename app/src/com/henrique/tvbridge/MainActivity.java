@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
 
         TextView title = text("TV Bridge", 40, 0xFFFFFFFF, true);
         left.addView(title);
-        TextView sub = text("Controle esta TV à distância pelo Pistache.", 17, 0xFFB9D2DB, false);
+        TextView sub = text("Control this TV remotely with your AI assistant.", 17, 0xFFB9D2DB, false);
         sub.setPadding(0, dp(6), 0, dp(22));
         left.addView(sub);
 
@@ -65,27 +65,27 @@ public class MainActivity extends Activity {
         statusView.setPadding(0, 0, 0, dp(26));
         left.addView(statusView);
 
-        pilotToggleButton = button("Desligar pilotagem", v -> {
+        pilotToggleButton = button("Turn off remote control", v -> {
             RemotePilot p = RemotePilot.get(this);
             p.setEnabled(!p.isEnabled());
             refreshStatus();
         });
         left.addView(pilotToggleButton);
-        left.addView(button("Gerar novo código", v -> {
+        left.addView(button("Generate new code", v -> {
             RemotePilot.get(this).regenerateCode();
             loadQr(); refreshStatus();
-            Toast.makeText(this, "Código novo gerado — o anterior não vale mais.",
+            Toast.makeText(this, "New code generated — the old one no longer works.",
                     Toast.LENGTH_LONG).show();
         }));
-        left.addView(button("Acessibilidade", v ->
+        left.addView(button("Accessibility", v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        left.addView(button("Acesso a notificações", v ->
+        left.addView(button("Notification access", v ->
                 startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
-        left.addView(button("Verificar atualização", v ->
+        left.addView(button("Check for updates", v ->
                 Updater.checkAndInstall(this, msg -> runOnUiThread(() ->
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()))));
 
-        TextView version = text("Versão 1.2", 13, 0xFF7FA3B0, false);
+        TextView version = text("Version 1.3", 13, 0xFF7FA3B0, false);
         version.setPadding(0, dp(18), 0, 0);
         left.addView(version);
 
@@ -109,10 +109,10 @@ public class MainActivity extends Activity {
         qrView = new ImageView(this);
         int qrSize = dp(250);
         qrView.setLayoutParams(new LinearLayout.LayoutParams(qrSize, qrSize));
-        qrView.setContentDescription("QR code da URL de pilotagem");
+        qrView.setContentDescription("QR code of the pairing URL");
         card.addView(qrView);
 
-        TextView hint = text("Escaneie e passe o link para o Pistache", 15, 0xFF33565F, true);
+        TextView hint = text("Scan and give the link to your assistant", 15, 0xFF33565F, true);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(0, dp(14), 0, 0);
         card.addView(hint);
@@ -148,17 +148,17 @@ public class MainActivity extends Activity {
     private void refreshStatus() {
         boolean a11y = TvAccessibilityService.instance != null;
         boolean notif = MediaListener.instance != null;
-        statusView.setText((a11y ? "●  Acessibilidade ligada" : "○  Acessibilidade DESLIGADA")
-                + "\n" + (notif ? "●  Acesso a notificações ligado"
-                                : "○  Acesso a notificações desligado"));
+        statusView.setText((a11y ? "●  Accessibility on" : "○  Accessibility DESLIGADA")
+                + "\n" + (notif ? "●  Notification access ligado"
+                                : "○  Notification access desligado"));
         statusView.setTextColor(a11y ? 0xFFBFE8C8 : 0xFFFFD166);
         RemotePilot p = RemotePilot.get(this);
         pilotUrlView.setText(p.pilotUrl());
         String last = p.lastCommand();
-        pilotStatusView.setText("Pilotagem " + (p.isEnabled() ? "ligada" : "desligada")
+        pilotStatusView.setText("Remote control " + (p.isEnabled() ? "on" : "deson")
                 + " · " + p.status()
-                + (last.isEmpty() ? "" : "\nÚltimo comando: " + last));
-        pilotToggleButton.setText(p.isEnabled() ? "Desligar pilotagem" : "Ligar pilotagem");
+                + (last.isEmpty() ? "" : "\nLast command: " + last));
+        pilotToggleButton.setText(p.isEnabled() ? "Turn off remote control" : "Turn on remote control");
     }
 
     private void loadQr() {

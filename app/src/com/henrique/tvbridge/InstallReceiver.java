@@ -16,11 +16,11 @@ public class InstallReceiver extends BroadcastReceiver {
                 context.startActivity(confirm);
             }
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            Toast.makeText(context, "TV Bridge atualizado.", Toast.LENGTH_LONG).show();
+            Toast.makeText(context, "TV Bridge updated.", Toast.LENGTH_LONG).show();
             SelfEnable.tryEnable(context);
         } else {
             String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            Toast.makeText(context, "Atualização falhou: " + msg, Toast.LENGTH_LONG).show();
+            Toast.makeText(context, "Update failed: " + msg, Toast.LENGTH_LONG).show();
         }
     }
 }

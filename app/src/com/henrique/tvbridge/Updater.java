@@ -27,13 +27,13 @@ public class Updater {
     public static void checkAndInstall(Activity activity, Callback cb) {
         new Thread(() -> {
             try {
-                cb.onStatus("Verificando atualização…");
+                cb.onStatus("Checking for updates…");
                 JSONObject release = new JSONObject(httpGet(LATEST));
                 String tag = release.optString("tag_name", "");
                 String latest = tag.replaceFirst("^v", "");
                 String current = CommandExecutor.VERSION;
                 if (compareVersions(latest, current) <= 0) {
-                    cb.onStatus("Você já está na versão mais recente (" + current + ").");
+                    cb.onStatus("You are already on the latest version (" + current + ").");
                     return;
                 }
                 String apkUrl = null;
@@ -48,24 +48,24 @@ public class Updater {
                     }
                 }
                 if (apkUrl == null) {
-                    cb.onStatus("Release " + tag + " sem APK anexado.");
+                    cb.onStatus("Release " + tag + " has no APK attached.");
                     return;
                 }
                 if (Build.VERSION.SDK_INT >= 26
                         && !activity.getPackageManager().canRequestPackageInstalls()) {
-                    cb.onStatus("Permita instalar apps pelo TV Bridge e tente de novo.");
+                    cb.onStatus("Allow installing apps via TV Bridge and try again.");
                     activity.runOnUiThread(() -> activity.startActivity(new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + activity.getPackageName()))));
                     return;
                 }
-                cb.onStatus("Baixando TV Bridge " + latest + "…");
+                cb.onStatus("Downloading TV Bridge " + latest + "…");
                 File apk = new File(activity.getCacheDir(), "tv-bridge-update.apk");
                 download(apkUrl, apk);
-                cb.onStatus("Baixado. Abrindo o instalador…");
+                cb.onStatus("Downloaded. Opening the installer…");
                 install(activity, apk);
             } catch (Exception e) {
-                cb.onStatus("Não consegui atualizar: " + e.getMessage());
+                cb.onStatus("Update failed: " + e.getMessage());
             }
         }, "tvbridge-updater").start();
     }

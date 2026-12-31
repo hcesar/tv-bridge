@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.2";
+    public static final String VERSION = "1.3";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -131,7 +131,7 @@ public final class CommandExecutor {
 
     private static TvAccessibilityService requireService() throws Exception {
         TvAccessibilityService svc = TvAccessibilityService.instance;
-        if (svc == null) throw new Exception("acessibilidade do TV Bridge está desativada");
+        if (svc == null) throw new Exception("TV Bridge accessibility is off");
         return svc;
     }
 
@@ -706,7 +706,7 @@ public final class CommandExecutor {
         if (depth > 0) throw new Exception("run_shortcut aninhado não é permitido");
         String name = cmd.optString("name", "").trim();
         String stored = shortcutPrefs(context).getString(name, null);
-        if (stored == null) throw new Exception("atalho não encontrado: " + name);
+        if (stored == null) throw new Exception("shortcut not found: " + name);
         JSONArray steps = storedSteps(stored);
         JSONObject params = cmd.optJSONObject("params");
         if (params != null) {
@@ -779,7 +779,7 @@ public final class CommandExecutor {
     private static JSONObject deleteShortcut(Context context, JSONObject cmd) throws Exception {
         String name = cmd.optString("name", "").trim();
         if (!shortcutPrefs(context).contains(name)) {
-            throw new Exception("atalho não encontrado: " + name);
+            throw new Exception("shortcut not found: " + name);
         }
         shortcutPrefs(context).edit().remove(name).apply();
         return new JSONObject().put("deleted", name);

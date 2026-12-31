@@ -19,7 +19,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 
 /**
- * Pilotagem remota: a TV faz long-poll de saída para o relay
+ * Remote control remota: a TV faz long-poll de saída para o relay
  * (Cloudflare Worker + Durable Object). A URL com QR é
  * https://tvbridge.gamecenter-hc.workers.dev/r/<roomId>#<token>
  * O relay guarda só o SHA-256 do token; comandos/resultados expiram.
@@ -27,7 +27,7 @@ import java.security.SecureRandom;
  * O loop vive numa thread do processo do app. Quem mantém o processo
  * vivo com o streaming em primeiro plano é o serviço de acessibilidade
  * vinculado; sem foreground service (limite documentado: se o sistema
- * matar o processo ou a acessibilidade for desligada, o poll para e
+ * matar o processo ou a acessibilidade for deson, o poll para e
  * religa quando o app/serviço voltar).
  */
 public final class RemotePilot {
@@ -40,7 +40,7 @@ public final class RemotePilot {
     private final SharedPreferences prefs;
     private Thread thread;
     private volatile boolean running;
-    private volatile String status = "desligado";
+    private volatile String status = "off";
     private volatile String lastCommand = "";
     private volatile long lastPollOk = 0;
 
@@ -92,7 +92,7 @@ public final class RemotePilot {
                 .putString("token", b64url(tok))
                 .putBoolean("registered", false)
                 .apply();
-        status = "código novo gerado";
+        status = "new code generated";
         restart();
     }
 
@@ -116,7 +116,7 @@ public final class RemotePilot {
     // ---------- loop de polling ----------
 
     public synchronized void start() {
-        if (!isEnabled()) { status = "desligado"; return; }
+        if (!isEnabled()) { status = "off"; return; }
         if (thread != null && thread.isAlive()) return;
         running = true;
         thread = new Thread(this::loop, "tvbridge-pilot");
@@ -126,7 +126,7 @@ public final class RemotePilot {
 
     public synchronized void stop() {
         running = false;
-        status = "desligado";
+        status = "off";
         if (thread != null) thread.interrupt();
         thread = null;
     }
@@ -140,24 +140,24 @@ public final class RemotePilot {
         while (running && isEnabled()) {
             try {
                 if (!prefs.getBoolean("registered", false)) register();
-                status = "aguardando comandos";
+                status = "waiting for commands";
                 JSONObject resp = httpJson("GET", "/r/" + roomId() + "/poll?wait=25", null, 35000);
                 lastPollOk = System.currentTimeMillis();
                 JSONArray commands = resp.optJSONArray("commands");
                 if (commands != null && commands.length() > 0) {
-                    status = "executando " + commands.length() + " comando(s)";
+                    status = "running " + commands.length() + " command(s)";
                     JSONArray results = CommandExecutor.executeBatch(context, commands);
                     JSONObject body = new JSONObject();
                     body.put("results", results);
                     httpJson("POST", "/r/" + roomId() + "/result", body, 20000);
-                    status = "aguardando comandos";
+                    status = "waiting for commands";
                 }
             } catch (InterruptedException e) {
                 return;
             } catch (Exception e) {
                 if (String.valueOf(e.getMessage()).contains("404"))
                     prefs.edit().putBoolean("registered", false).apply();
-                status = "erro de rede: " + e.getMessage();
+                status = "network error: " + e.getMessage();
                 sleepQuietly(3000);
             }
         }
@@ -168,7 +168,7 @@ public final class RemotePilot {
         body.put("tokenHash", sha256Hex(token()));
         httpJson("POST", "/r/" + roomId() + "/register", body, 20000);
         prefs.edit().putBoolean("registered", true).apply();
-        status = "registrado no relay";
+        status = "registered with relay";
     }
 
     void noteCommand(String description) {

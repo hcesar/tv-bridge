@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TV Bridge</string>
-    <string name="accessibility_description">Lê a tela e clica em elementos para testar o controle da TV por voz para pessoa com baixa visão.</string>
+    <string name="accessibility_description">Reads the screen and clicks elements so an AI assistant can operate this TV for a person with low vision.</string>
 </resources>

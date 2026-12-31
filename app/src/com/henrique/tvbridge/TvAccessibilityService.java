@@ -44,9 +44,6 @@ public class TvAccessibilityService extends AccessibilityService {
     public static volatile TvAccessibilityService instance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private WindowManager windowManager;
-    private TextView overlayButton;
-    private WindowManager.LayoutParams overlayParams;
     private int nodeCount;
     private volatile String lastForegroundPackage = "";
 
@@ -57,9 +54,8 @@ public class TvAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
-        showOverlay();
-        toast("TV Bridge: acessibilidade ativa");
-        // Pilotagem remota religa sozinha com a acessibilidade.
+        toast("TV Bridge: accessibility on");
+        // Remote control remota religa sozinha com a acessibilidade.
         RemotePilot.get(this).start();
     }
 
@@ -89,93 +85,11 @@ public class TvAccessibilityService extends AccessibilityService {
 
     @Override
     public boolean onUnbind(android.content.Intent intent) {
-        hideOverlay();
         if (instance == this) instance = null;
         return super.onUnbind(intent);
     }
 
-    // ---------- overlay ----------
-
-    private void showOverlay() {
-        if (overlayButton != null) return;
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        overlayButton = new TextView(this);
-        overlayButton.setText("LER\nTELA");
-        overlayButton.setTextColor(Color.WHITE);
-        overlayButton.setTextSize(13);
-        overlayButton.setGravity(Gravity.CENTER);
-        overlayButton.setPadding(22, 16, 22, 16);
-        overlayButton.setBackgroundColor(0xCC1565C0);
-
-        overlayParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        overlayParams.gravity = Gravity.TOP | Gravity.END;
-        overlayParams.x = 24;
-        overlayParams.y = 160;
-
-        overlayButton.setOnTouchListener(new View.OnTouchListener() {
-            private float downX, downY;
-            private int startX, startY;
-            private boolean moved;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX = e.getRawX();
-                        downY = e.getRawY();
-                        startX = overlayParams.x;
-                        startY = overlayParams.y;
-                        moved = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        float dx = e.getRawX() - downX;
-                        float dy = e.getRawY() - downY;
-                        if (Math.abs(dx) > 18 || Math.abs(dy) > 18) moved = true;
-                        if (moved) {
-                            // gravity END: arrastar para a direita diminui x
-                            overlayParams.x = Math.max(0, startX - (int) dx);
-                            overlayParams.y = Math.max(0, startY + (int) dy);
-                            windowManager.updateViewLayout(overlayButton, overlayParams);
-                        }
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        if (!moved) capture("botão flutuante");
-                        return true;
-                    default:
-                        return false;
-                }
-            }
-        });
-
-        try {
-            windowManager.addView(overlayButton, overlayParams);
-        } catch (Exception ex) {
-            overlayButton = null;
-        }
-    }
-
-    private void hideOverlay() {
-        if (overlayButton != null && windowManager != null) {
-            try { windowManager.removeView(overlayButton); } catch (Exception ignored) {}
-        }
-        overlayButton = null;
-    }
-
-    public void setOverlayVisible(boolean visible) {
-        if (visible) showOverlay(); else hideOverlay();
-    }
-
-    public boolean isOverlayVisible() {
-        return overlayButton != null;
-    }
-
-    // ---------- ações agendadas (a partir da tela do app) ----------
+    // ---------- scheduled actions (a partir da tela do app) ----------
 
     public void scheduleCapture(long delayMs) {
         handler.postDelayed(() -> capture("agendado"), delayMs);
@@ -198,7 +112,7 @@ public class TvAccessibilityService extends AccessibilityService {
     public void capture(String reason) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         StringBuilder sb = new StringBuilder();
-        sb.append("TV Bridge 1.0 — leitura de tela (").append(reason).append(")\n");
+        sb.append("TV Bridge 1.3 — leitura de tela (").append(reason).append(")\n");
         sb.append("Quando: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append("\n");
         if (root == null) {
             sb.append("Sem janela ativa (rootInActiveWindow nulo).\n");
@@ -250,14 +164,11 @@ public class TvAccessibilityService extends AccessibilityService {
     }
 
     private void takeShot() {
-        boolean wasVisible = overlayButton != null;
-        if (wasVisible) overlayButton.setVisibility(View.INVISIBLE);
         handler.postDelayed(() -> {
             try {
                 takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
                     @Override
                     public void onSuccess(ScreenshotResult result) {
-                        if (wasVisible && overlayButton != null) overlayButton.setVisibility(View.VISIBLE);
                         try {
                             HardwareBuffer buffer = result.getHardwareBuffer();
                             Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
@@ -276,12 +187,10 @@ public class TvAccessibilityService extends AccessibilityService {
 
                     @Override
                     public void onFailure(int errorCode) {
-                        if (wasVisible && overlayButton != null) overlayButton.setVisibility(View.VISIBLE);
                         Store.lastAction += " | screenshot recusado, código " + errorCode;
                     }
                 });
             } catch (Exception ex) {
-                if (wasVisible && overlayButton != null) overlayButton.setVisibility(View.VISIBLE);
                 Store.lastAction += " | screenshot exceção: " + ex.getMessage();
             }
         }, 350);
@@ -413,7 +322,6 @@ public class TvAccessibilityService extends AccessibilityService {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
         logAuto("Max aberto; procurando o cartão…");
-        setOverlayStatus("MAX…");
         handler.removeCallbacks(autoPoll);
         handler.postDelayed(autoPoll, 1800);
     }
@@ -423,18 +331,13 @@ public class TvAccessibilityService extends AccessibilityService {
         Store.lastAction = msg;
     }
 
-    private void setOverlayStatus(String text) {
-        if (overlayButton != null) overlayButton.setText(text);
-    }
-
     private void finishAuto(boolean ok, String msg) {
         autoStep = 0;
         handler.removeCallbacks(autoPoll);
         logAuto((ok ? "SUCESSO: " : "FALHOU: ") + msg);
-        setOverlayStatus("LER\nTELA");
         toast("TV Bridge: " + msg);
         // Relatório final = log da automação + leitura da tela onde parou
-        String log = "TV Bridge 1.0 — automação Max\n" + autoLog + "\n";
+        String log = "TV Bridge 1.3 — automação Max\n" + autoLog + "\n";
         capture("fim da automação");
         Store.lastReport = log + Store.lastReport;
         java.util.function.BiConsumer<Boolean, String> listener = autoDoneListener;
@@ -476,7 +379,6 @@ public class TvAccessibilityService extends AccessibilityService {
                     if (clickNode(card)) {
                         autoStep = AUTO_DETAIL;
                         autoStepSince = SystemClock.uptimeMillis();
-                        setOverlayStatus("ABRIU…");
                     }
                 } else if (inStep > 7000 && !autoSearched && !autoVariants.isEmpty()) {
                     AccessibilityNodeInfo search = findExactLabel(root, "search", "buscar");
@@ -485,7 +387,6 @@ public class TvAccessibilityService extends AccessibilityService {
                         autoStep = AUTO_SEARCH;
                         autoStepSince = SystemClock.uptimeMillis();
                         logAuto("Não estava na home; abrindo a busca do Max…");
-                        setOverlayStatus("BUSCA…");
                     } else if (inStep > 15000) {
                         finishAuto(false, "não achei o programa nem o botão de busca na home do Max");
                         return;
@@ -504,7 +405,6 @@ public class TvAccessibilityService extends AccessibilityService {
                     AccessibilityNodeInfo search = findExactLabel(root, "search", "buscar");
                     if (search != null && clickNode(search)) {
                         logAuto("Abrindo a busca do Max…");
-                        setOverlayStatus("BUSCA…");
                         autoStep = AUTO_SEARCH;
                         autoStepSince = SystemClock.uptimeMillis();
                     } else if (inStep > 20000) {
@@ -560,7 +460,6 @@ public class TvAccessibilityService extends AccessibilityService {
                     if (clickNode(play)) {
                         autoStep = AUTO_PLAYER;
                         autoStepSince = SystemClock.uptimeMillis();
-                        setOverlayStatus("PLAY…");
                     }
                 } else if (inStep > 6000 && autoDetailClicks < 1) {
                     // Sem botão Play visível: pode ser lista de episódios.
@@ -884,9 +783,7 @@ public class TvAccessibilityService extends AccessibilityService {
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         final Bitmap[] holder = new Bitmap[1];
         final String[] error = {null};
-        boolean wasVisible = overlayButton != null;
         handler.post(() -> {
-            if (wasVisible && overlayButton != null) overlayButton.setVisibility(View.INVISIBLE);
             handler.postDelayed(() -> {
                 try {
                     takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
@@ -901,9 +798,6 @@ public class TvAccessibilityService extends AccessibilityService {
                             } catch (Exception e) {
                                 error[0] = "screenshot falhou: " + e.getMessage();
                             } finally {
-                                if (wasVisible && overlayButton != null) {
-                                    overlayButton.setVisibility(View.VISIBLE);
-                                }
                                 latch.countDown();
                             }
                         }
@@ -911,16 +805,12 @@ public class TvAccessibilityService extends AccessibilityService {
                         @Override
                         public void onFailure(int errorCode) {
                             error[0] = "screenshot recusado pelo sistema, código " + errorCode
-                                    + " (vídeo com DRM pode vir preto/recusado)";
-                            if (wasVisible && overlayButton != null) {
-                                overlayButton.setVisibility(View.VISIBLE);
-                            }
+                                    + " (DRM video may come back black/refused)";
                             latch.countDown();
                         }
                     });
                 } catch (Exception e) {
                     error[0] = "screenshot exceção: " + e.getMessage();
-                    if (wasVisible && overlayButton != null) overlayButton.setVisibility(View.VISIBLE);
                     latch.countDown();
                 }
             }, 300);
