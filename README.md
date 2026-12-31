@@ -52,6 +52,16 @@ The pilot protocol is documented in the relay source
 
 ## Install
 
+Installation is manual (sideloading). This app is not distributed
+through Google Play: it uses an accessibility service to read and
+operate *other* apps' screens and to take screenshots on command,
+which falls under Google Play's restricted accessibility / sensitive
+permissions policies and would not pass review for general
+distribution. That is also why Android shows extra warnings when
+installing and enabling it — they are expected for this kind of tool,
+and you should only install builds you trust (your own, or from this
+repo's releases).
+
 1. Download `tv-bridge.apk` from the
    [latest release](https://github.com/hcesar/tv-bridge/releases) and
    install it on the TV (Downloader app, Send Files to TV, USB stick,
