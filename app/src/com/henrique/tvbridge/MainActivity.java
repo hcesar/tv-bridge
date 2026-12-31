@@ -28,6 +28,8 @@ import java.net.URL;
 /** Tela principal pensada para TV: status e botões à esquerda, QR à direita. */
 public class MainActivity extends Activity {
     private TextView statusView;
+    private TextView helpView;
+    private long lastSelfEnable;
     private TextView pilotUrlView;
     private TextView pilotStatusView;
     private ImageView qrView;
@@ -66,6 +68,13 @@ public class MainActivity extends Activity {
         statusView.setLineSpacing(0, 1.1f);
         statusView.setPadding(0, 0, 0, dp(10));
         left.addView(statusView);
+
+        // Instrução de liberação: só aparece com a acessibilidade desligada.
+        helpView = text("", 13, 0xFFFFD166, false);
+        helpView.setTypeface(Typeface.MONOSPACE);
+        helpView.setPadding(0, 0, 0, dp(8));
+        helpView.setVisibility(View.GONE);
+        left.addView(helpView);
 
         pilotToggleButton = button("Turn off remote control", v -> {
             RemotePilot p = RemotePilot.get(this);
@@ -161,6 +170,24 @@ public class MainActivity extends Activity {
     private void refreshStatus() {
         boolean a11y = TvAccessibilityService.instance != null;
         boolean notif = MediaListener.instance != null;
+        // Tenta religar a cada ~10 s enquanto a tela está aberta (barato: duas leituras).
+        long now = System.currentTimeMillis();
+        if (!a11y && now - lastSelfEnable > 10000) {
+            lastSelfEnable = now;
+            SelfEnable.tryEnable(this);
+        }
+        if (a11y) {
+            helpView.setVisibility(View.GONE);
+        } else {
+            // Texto curto: cabe nos 486 dp úteis; o ScrollView cobre o resto.
+            String help = "Android blocks accessibility after an update.\n"
+                    + "Over ADB (Network debugging on), run:\n";
+            if (!SelfEnable.canWriteSecure(this)) help += SelfEnable.GRANT_CMD + "\n";
+            help += SelfEnable.ALLOW_CMD + "\nIt turns on by itself right after."
+                    + "\nTip: update via \"Check for updates\" below — file installs reset this.";
+            helpView.setText(help);
+            helpView.setVisibility(View.VISIBLE);
+        }
         statusView.setText((a11y ? "●  Accessibility on" : "○  Accessibility off")
                 + "\n" + (notif ? "●  Notification access on"
                                 : "○  Notification access off"));

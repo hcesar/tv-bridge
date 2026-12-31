@@ -92,8 +92,61 @@ pm grant com.henrique.tvbridge android.permission.WRITE_SECURE_SETTINGS
 Then open TV Bridge once; it enables its own accessibility service.
 The second command also lets it re-enable itself after a reboot
 (Android TV 14 turns accessibility services off on restart).
-Note: **updating the APK resets the first grant** — run the `appops`
-command again after each update.
+
+**After an update installed from a file** (Downloader, file manager,
+`adb install` of a downloaded APK) the `appops` grant is reset and
+Android turns accessibility off again. Updating through the app's own
+**Check for updates** button should *not* reset it (see the AOSP notes
+below) — prefer that route. When accessibility does end up off,
+TV Bridge handles everything except that one command:
+
+- On the TV, the main screen shows the exact command(s) to run whenever
+  accessibility is off. TV Remote (1.1+) shows the same instruction when
+  the TV reports accessibility off.
+- It re-enables itself as soon as the grant is back: right after an
+  update (`MY_PACKAGE_REPLACED`), after boot, after its own in-app
+  update, and every ~10 s while the app screen is open.
+
+**What stays manual, and why.** An app cannot grant itself this appop:
+`AppOpsManager.setMode` needs `MANAGE_APP_OPS_MODES`
+(`signature|installer|verifier`, not available to normal apps), and
+`OPSTR_ACCESS_RESTRICTED_SETTINGS` is a SystemApi, with its status even
+hidden from unprivileged readers. `WRITE_SECURE_SETTINGS` does not
+cover appops.
+
+**What the AOSP source shows (android14-release).**
+- `InstallPackageHelper` sets the appop to `MODE_ERRORED` on install/update
+  only when the session's `packageSource` is `PACKAGE_SOURCE_LOCAL_FILE` or
+  `PACKAGE_SOURCE_DOWNLOADED_FILE` (these are set by the system installer
+  for file installs). The value comes straight from
+  `SessionParams.packageSource`; there is no permission check and no
+  installer-identity check. The in-app `Updater` leaves it at the default
+  (`PACKAGE_SOURCE_UNSPECIFIED`), which does *not* trigger the restriction,
+  so `setPackageSource(STORE)` would change nothing and is not used. If the
+  reset still happens after an in-app update on the TV, the OEM ROM differs
+  from AOSP (to be checked on the device); updates through a file manager
+  or Downloader are the ones expected to reset it.
+- Writing `enabled_accessibility_services` directly does **not** bypass the
+  block: `AccessibilityManagerService.updateServicesLocked` calls
+  `isAccessibilityTargetAllowed`, which requires the appop to be
+  `MODE_ALLOWED` (when `config_enhancedConfirmationModeEnabled` is true);
+  otherwise it calls `disableAccessibilityServiceLocked` and skips the bind.
+  So the retries only take effect after the manual allow; they are a
+  convenience, not a workaround.
+
+**Design for a future ADB route (not implemented).** The app (or TV
+Remote) would act as a Wireless-debugging client: pair once with the
+code shown in *Developer options → Wireless debugging* (TLS 1.3 plus
+SPAKE2 over Edwards25519, password = pairing code + TLS exporter
+"adb-label"), discover the port via mDNS (`_adb-tls-pairing._tcp`,
+`_adb-tls-connect._tcp`), connect with the ADB wire protocol
+(CNXN/STLS/AUTH with an RSA key) and open `shell:appops set …`. It
+would go in a new `AdbClient` class called from `SelfEnable`. Missing:
+SPAKE2/Ed25519 implementation (a few hundred lines of crypto, no
+library available without Gradle), Conscrypt exporter access, and the
+fact that Wireless debugging must still be switched on (and the
+pairing dialog open) by hand on the TV. Reboot/update survival of the
+pairing was not verified.
 
 ## Build from source
 

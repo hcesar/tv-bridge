@@ -30,6 +30,13 @@ final class Session implements Runnable {
         void onMessage(String message);
     }
 
+    /** Shown when the TV reports accessibility=false (Android 13/14 resets the allow after an update). */
+    static final String ACCESSIBILITY_OFF_HELP = "Accessibility is off on the TV. After an update Android"
+            + " blocks it until you run once over ADB (Network debugging on):\n"
+            + "appops set com.henrique.tvbridge ACCESS_RESTRICTED_SETTINGS allow\n"
+            + "TV Bridge turns itself back on right after.";
+
+    private static final long STATE_PERIOD_MS = 10000;
     private static final long SHOT_PERIOD_MS = 2000;
     private static final int RESULT_TIMEOUT_S = 10;
     private static final long ABANDON_SHOT_MS = 30000;
@@ -57,6 +64,10 @@ final class Session implements Runnable {
     private int counter;
     private String pendingShot;
     private long pendingSince;
+    private String pendingState;
+    private long lastStateAt;
+    /** Last "accessibility" value reported by the TV's state command. */
+    private volatile boolean accessibilityOff;
     private volatile State state = State.CONNECTING;
     private volatile boolean stopped;
 
@@ -127,6 +138,13 @@ final class Session implements Runnable {
             }
             String id = nextId();
             JSONArray batch = tombstones();
+            // A cheap "state" goes first (a failing screenshot would stop the batch) and only
+            // every STATE_PERIOD_MS; its result is read right after the screenshot's.
+            if (System.currentTimeMillis() - lastStateAt >= STATE_PERIOD_MS) {
+                lastStateAt = System.currentTimeMillis();
+                pendingState = nextId();
+                batch.put(new JSONObject().put("id", pendingState).put("cmd", "state"));
+            }
             batch.put(new JSONObject().put("id", id).put("cmd", "screenshot").put("maxWidth", 960));
             JSONObject answer = relay.send(batch);
             spent.clear();
@@ -150,6 +168,7 @@ final class Session implements Runnable {
         spent.add(pendingShot);
         pendingShot = null;
         if (stopped) return;
+        readState();
         if (result.optBoolean("ok")) {
             set(State.ONLINE, "");
             JSONObject data = result.optJSONObject("data");
@@ -157,7 +176,25 @@ final class Session implements Runnable {
             if (!jpeg.isEmpty()) listener.onScreenshot(jpeg);
         } else {
             // The TV answered, so it is online; some screens refuse capture.
-            set(State.ONLINE, "Screenshot unavailable (protected video or accessibility off)");
+            if (accessibilityOff || result.optString("error").contains("accessibility is off")) {
+                set(State.ONLINE, ACCESSIBILITY_OFF_HELP);
+            } else {
+                set(State.ONLINE, "Screenshot unavailable (protected video)");
+            }
+        }
+    }
+
+    /** Reads the state result queued with the screenshot, if any (no waiting). */
+    private void readState() throws IOException, JSONException {
+        if (pendingState == null) return;
+        String id = pendingState;
+        pendingState = null;
+        JSONObject result = await(id, 0);
+        if (result == null) return;
+        spent.add(id);
+        JSONObject data = result.optJSONObject("data");
+        if (data != null && data.has("accessibility")) {
+            accessibilityOff = !data.optBoolean("accessibility");
         }
     }
 
