@@ -26,6 +26,9 @@ final class Session implements Runnable {
         void onScreenshot(String jpegBase64);
 
         void onMessage(String message);
+
+        /** The end of a sendText(); clear is true when the typed box may be emptied. */
+        void onTextDone(boolean clear, String message);
     }
 
     /** Shown when the TV reports accessibility=false (Android 13/14 resets the allow after an update). */
@@ -39,6 +42,8 @@ final class Session implements Runnable {
     private static final int RESULT_TIMEOUT_S = 10;
     private static final long ABANDON_SHOT_MS = 30000;
     private static final long STALE_INPUT_MS = 5000;
+    /** Typing key by key is slow; TV Bridge gives up after two minutes. */
+    private static final int TEXT_TIMEOUT_S = 150;
 
     private static final class Input {
         final String label;
@@ -48,6 +53,10 @@ final class Session implements Runnable {
         Input(String label, JSONObject command) {
             this.label = label;
             this.command = command;
+        }
+
+        boolean isText() {
+            return "type_text".equals(command.optString("cmd"));
         }
     }
 
@@ -96,13 +105,35 @@ final class Session implements Runnable {
         }
     }
 
+    /** Queues a whole text. When true, onTextDone follows (unless the session is stopped). */
+    boolean sendText(String text) {
+        if (state != State.ONLINE || stopped) return false;
+        try {
+            return inputs.offer(new Input("Text",
+                    new JSONObject().put("cmd", "type_text").put("text", text)));
+        } catch (JSONException e) {
+            return false;
+        }
+    }
+
+    /** Empties the queue, telling the UI about texts that will never be sent. */
+    private void dropInputs() {
+        List<Input> dropped = new ArrayList<>();
+        inputs.drainTo(dropped);
+        for (Input input : dropped) {
+            if (input.isText() && !stopped) listener.onTextDone(false, "Text not sent");
+        }
+    }
+
     private void controlLoop() {
         while (!stopped) {
+            Input input = null;
             try {
-                Input input = inputs.take();
+                input = inputs.take();
                 if (stopped) return;
                 if (state != State.ONLINE || System.currentTimeMillis() - input.at >= STALE_INPUT_MS) {
-                    inputs.clear();
+                    if (input.isText()) listener.onTextDone(false, "Text not sent");
+                    dropInputs();
                     continue;
                 }
                 execute(input);
@@ -110,6 +141,9 @@ final class Session implements Runnable {
                 return;
             } catch (IOException | JSONException e) {
                 set(State.ERROR, "Command not confirmed. Check your connection.");
+                if (input != null && input.isText() && !stopped) {
+                    listener.onTextDone(false, "Text not confirmed. Check the TV before resending.");
+                }
             }
         }
     }
@@ -236,18 +270,21 @@ final class Session implements Runnable {
         if ("click_xy".equals(command.optString("cmd"))) command.put("quickTap", true);
         if (!relay.send(new JSONArray().put(command)).optBoolean("deviceOnline")) {
             set(State.OFFLINE, "");
-            inputs.clear();
+            dropInputs();
+            if (input.isText()) listener.onTextDone(false, "Text not sent: the TV is offline");
             return;
         }
-        JSONObject result = await(id, RESULT_TIMEOUT_S);
+        JSONObject result = await(id, input.isText() ? TEXT_TIMEOUT_S : RESULT_TIMEOUT_S);
         if (stopped) return;
-        if (result == null) {
+        if (input.isText()) {
+            textDone(result);
+        } else if (result == null) {
             set(State.NOT_RESPONDING, "");
-            inputs.clear();
+            dropInputs();
             listener.onMessage(input.label + ": not confirmed by the TV");
         } else if (!result.optBoolean("ok")) {
             // The rest of a number would be wrong without this digit.
-            if (input.command.optString("key").matches("[0-9]")) inputs.clear();
+            if (input.command.optString("key").matches("[0-9]")) dropInputs();
             listener.onMessage(input.label + " failed on the TV");
         } else {
             JSONObject data = result.optJSONObject("data");
@@ -256,6 +293,45 @@ final class Session implements Runnable {
                     ? "Volume " + data.optInt("level") + " / " + data.optInt("max")
                     : input.label);
         }
+    }
+
+    private void textDone(JSONObject result) {
+        if (result == null) {
+            listener.onTextDone(false, "Text not confirmed by the TV. Check it before resending.");
+            return;
+        }
+        if (!result.optBoolean("ok")) {
+            String error = result.optString("error");
+            listener.onTextDone(false, error.contains("comando desconhecido")
+                    ? "Update TV Bridge on the TV to 1.8 or newer to send text"
+                    : "Failed: " + error);
+            return;
+        }
+        JSONObject data = result.optJSONObject("data");
+        if (data == null) data = new JSONObject();
+        boolean mismatch = data.optBoolean("mismatch");
+        StringBuilder message = new StringBuilder(mismatch ? "TV shows a different text" : "Text sent");
+        message.append("keyboard".equals(data.optString("via"))
+                ? " (on-screen keyboard, " : " (text field, ");
+        message.append(data.optBoolean("verified") ? "verified)" : "not verified, check the TV)");
+        JSONArray normalized = data.optJSONArray("normalized");
+        if (normalized != null) message.append(". Changed: ").append(join(normalized));
+        if (data.optInt("skippedCount") > 0) {
+            JSONArray skipped = data.optJSONArray("skipped");
+            message.append(". No key for: ").append(skipped == null
+                    ? data.optInt("skippedCount") + " characters" : join(skipped));
+        }
+        if (data.optBoolean("caseNotPreserved")) message.append(". Capitals typed as lowercase");
+        listener.onTextDone(!mismatch, message.toString());
+    }
+
+    private static String join(JSONArray items) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < items.length(); i++) {
+            if (i > 0) out.append(' ');
+            out.append(items.optString(i));
+        }
+        return out.toString();
     }
 
     /** Waits for one result; null on timeout. */
@@ -302,7 +378,7 @@ final class Session implements Runnable {
 
     private synchronized void set(State next, String detail) {
         state = next;
-        if (next != State.ONLINE) inputs.clear();
+        if (next != State.ONLINE) dropInputs();
         if (!stopped) listener.onState(next, detail);
     }
 }

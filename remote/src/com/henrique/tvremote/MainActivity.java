@@ -11,12 +11,15 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -43,6 +46,12 @@ public class MainActivity extends Activity {
     private Button disconnect;
     private LinearLayout pad;
     private boolean online;
+    private EditText textBox;
+    private Button textSend;
+    /** The text being typed on the TV, or null. */
+    private String sendingText;
+    /** Same limit as TV Bridge's type_text. */
+    private static final int MAX_TEXT = 200;
 
     @Override
     protected void onCreate(Bundle savedState) {
@@ -180,6 +189,18 @@ public class MainActivity extends Activity {
                 ui(() -> message.setText(text));
             }
 
+            @Override
+            public void onTextDone(boolean clear, String text) {
+                ui(() -> {
+                    if (clear && textBox.getText().toString().equals(sendingText)) {
+                        textBox.setText("");
+                    }
+                    sendingText = null;
+                    message.setText(text);
+                    updateEnabled();
+                });
+            }
+
             /** Drops updates from a session that was already replaced. */
             private void ui(Runnable action) {
                 runOnUiThread(() -> {
@@ -195,6 +216,34 @@ public class MainActivity extends Activity {
     private void stopSession() {
         if (session != null) session.stop();
         session = null;
+        // The answer for a text in flight is lost with the session: keep it in the box.
+        if (sendingText != null) {
+            sendingText = null;
+            message.setText("Text not confirmed. Check the TV before resending.");
+            updateEnabled();
+        }
+    }
+
+    /** Keys wait while a text is being typed: they would land in the middle of it. */
+    private void updateEnabled() {
+        boolean ready = online && sendingText == null;
+        enable(pad, ready);
+        textSend.setEnabled(ready);
+    }
+
+    private void sendText() {
+        String text = textBox.getText().toString();
+        if (text.trim().isEmpty()) {
+            message.setText("Type some text first");
+        } else if (sendingText != null) {
+            message.setText("Still typing the previous text");
+        } else if (session == null || !session.sendText(text)) {
+            message.setText("Text not sent: the TV is not ready");
+        } else {
+            sendingText = text;
+            message.setText("Typing on the TV…");
+            updateEnabled();
+        }
     }
 
     private void showState(Session.State state, String detail) {
@@ -210,7 +259,7 @@ public class MainActivity extends Activity {
         status.setText(detail.isEmpty() ? text : text + "\n" + detail);
         status.setTextColor(color);
         online = state == Session.State.ONLINE;
-        enable(pad, online);
+        updateEnabled();
         // A dimmed picture is an old one.
         screen.setAlpha(online ? 1f : 0.4f);
     }
@@ -274,6 +323,7 @@ public class MainActivity extends Activity {
         screen = new ScreenView(this);
         screen.setBackgroundColor(Color.BLACK);
         screen.setTapListener((nx, ny) -> {
+            if (sendingText != null) return;
             screen.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             try {
                 send("Tap", new JSONObject().put("cmd", "click_xy").put("nx", nx).put("ny", ny));
@@ -282,7 +332,27 @@ public class MainActivity extends Activity {
         });
         status = text("", 16);
         message = text("", 14);
-        message.setSingleLine(true);
+        message.setMaxLines(3);
+        textBox = new EditText(this);
+        textBox.setHint("Text to type on the TV");
+        textBox.setContentDescription("Text to type on the TV");
+        textBox.setSingleLine(true);
+        textBox.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        textBox.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MAX_TEXT)});
+        // It may hold a password: not saved in instance state, not offered to autofill.
+        textBox.setSaveEnabled(false);
+        if (Build.VERSION.SDK_INT >= 26) textBox.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        textBox.setOnEditorActionListener((view, action, event) -> {
+            boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER;
+            if (!enter && action != EditorInfo.IME_ACTION_SEND && action != EditorInfo.IME_ACTION_DONE) {
+                return false;
+            }
+            // A hardware Enter reports down and up: send once.
+            if (event == null || event.getAction() == KeyEvent.ACTION_DOWN) sendText();
+            return true;
+        });
+        textSend = button("Send", "Send text to the TV", v -> sendText());
+        textSend.setTextSize(16);
         disconnect = button("Disconnect", "Disconnect and forget this TV", v ->
                 new AlertDialog.Builder(this)
                         .setMessage("Forget this TV? You will need the pairing link again.")
@@ -298,6 +368,8 @@ public class MainActivity extends Activity {
         detach(status);
         detach(message);
         detach(disconnect);
+        detach(textBox);
+        detach(textSend);
         boolean landscape = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
 
@@ -324,6 +396,11 @@ public class MainActivity extends Activity {
         numbers.addView(row(digit(7), digit(8), digit(9)), rowParams(landscape, numberHeight));
         numbers.addView(row(null, digit(0), null), rowParams(landscape, numberHeight));
 
+        LinearLayout textRow = new LinearLayout(this);
+        textRow.setGravity(Gravity.CENTER_VERTICAL);
+        textRow.addView(textBox, new LinearLayout.LayoutParams(0, -2, 1));
+        textRow.addView(textSend, new LinearLayout.LayoutParams(-2, dp(48)));
+
         // Landscape has little height: the number keys sit beside the D-pad, not under it.
         if (landscape) {
             pad = new LinearLayout(this);
@@ -336,9 +413,11 @@ public class MainActivity extends Activity {
             pad.addView(dpad);
             pad.addView(numbers);
         }
-        enable(pad, online);
+        updateEnabled();
 
         LinearLayout root = new LinearLayout(this);
+        // Takes the initial focus, so the phone keyboard only opens when the box is tapped.
+        root.setFocusableInTouchMode(true);
         root.setPadding(dp(8), dp(8), dp(8), dp(8));
         if (landscape) {
             root.setOrientation(LinearLayout.HORIZONTAL);
@@ -346,6 +425,7 @@ public class MainActivity extends Activity {
             LinearLayout side = column();
             side.setPadding(dp(8), 0, 0, 0);
             side.addView(header);
+            side.addView(textRow);
             side.addView(message);
             side.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
             root.addView(side, new LinearLayout.LayoutParams(0, -1, 1));
@@ -353,10 +433,12 @@ public class MainActivity extends Activity {
             root.setOrientation(LinearLayout.VERTICAL);
             root.addView(header);
             root.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
+            root.addView(textRow);
             root.addView(message);
             root.addView(pad);
         }
         setContentView(root);
+        root.requestFocus();
     }
 
     private static void detach(View view) {

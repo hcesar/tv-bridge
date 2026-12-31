@@ -42,7 +42,7 @@ function prioritized(queue) {
     if (!batches.length || batches.at(-1)[0].batch !== entry.batch) batches.push([]);
     batches.at(-1).push(entry);
   }
-  const priority = batch => batch.some(({ cmd }) => /^(key|volume|media|click_.*)$/.test(cmd.cmd));
+  const priority = batch => batch.some(({ cmd }) => /^(key|volume|media|type_text|click_.*)$/.test(cmd.cmd));
   return batches.sort((a, b) => Number(priority(b)) - Number(priority(a))).flat();
 }
 

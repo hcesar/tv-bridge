@@ -26,7 +26,7 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 - Commands are a closed list (no shell, no arbitrary intents):
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
   (allowlisted streaming apps), `open_url` (allowlisted streaming
-  domains), `click_text`, `click_xy`, `type_keyboard`, `key`
+  domains), `click_text`, `click_xy`, `type_text`, `type_keyboard`, `key`
   (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
   `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
@@ -43,7 +43,7 @@ The pilot protocol is documented in the relay source
 ### Control and screenshots
 
 With TV Bridge 1.7 and the updated relay, batches containing keys, volume,
-media or clicks go ahead of pending screenshots and state reads. Controls
+media, `type_text` or clicks go ahead of pending screenshots and state reads. Controls
 remain FIFO. Each POST is a batch that stops at its first error. A standalone
 screenshot can run alongside controls. The first result reports relay and
 device queue time (`relayQueueMs`, `tvQueueMs`) separately from command `ms`.
@@ -55,6 +55,53 @@ and `maxBytes: 460800` (16384–460800). With `skipUnchanged: true`, pass
 the last received `frameHash` as `previousHash` on the next request.
 An identical JPEG returns `unchanged: true` and its byte count without
 `base64`. Omit the hash to request a fresh image.
+
+### `type_text`: send a whole text
+
+`{"cmd":"type_text","text":"Coração Valente","submit":false,"append":false}`
+
+The one way to type: TV Bridge (1.9+) picks the route from what is on screen.
+TV Remote's text box and AI agents both use it. The route is, in order:
+
+1. **Focused text field:** the text is set directly (`via: "setText"`),
+   accents, capitals and symbols included.
+2. **On-screen keyboard** (Disney+, Max), recognised by at least 20 different
+   letter keys: typed key by key (`via: "keyboard"`). Also used if the focused
+   field does not accept the text.
+3. **The only visible text field**, when nothing is focused and there is no
+   keyboard: it is clicked and set.
+
+Otherwise it fails with nothing typed.
+
+- `text`: 1 to 200 characters, not only spaces. Line breaks and tabs become one
+  space (they never submit); curly quotes, long dashes and `…` become ASCII.
+- `append` (default `false`): by default the old content is **replaced**. On a
+  keyboard this uses its clear key, or backspace. If the old text cannot be
+  read, backspace is pressed 40 times (`cleared: "blindBackspace"`), so a longer
+  old search is not fully removed.
+- `submit` (default `false`): presses the field's IME enter or the keyboard's
+  enter/done key; `submitted` says whether something accepted it.
+
+Result `data`: `via`, `typed`, `chars`, `verified`, and when relevant
+`normalized` (`["ç→c"]`), `skipped` + `skippedCount`, `caseNotPreserved`,
+`cleared`, `retried`, `mismatch` + `fieldText`, `submitted`. `ok: true` with
+`verified: false` means the keys were accepted but there was no readable field
+to check: look at the screen. `mismatch: true` means the field still differs
+after one correction. For password fields the text and characters are not
+echoed, only counts.
+
+Keyboard limitations:
+
+- An accent without its own key is dropped (`ã`→`a`, `ç`→`c`).
+- A character without a key is skipped and reported. Symbol/number layouts
+  are not switched to (`123`, `#+=`).
+- Capitals need a shift key whose labels visibly change; otherwise the letter
+  is typed as shown on the keyboard.
+- If it stops midway, the error says how many characters went in. Typing takes
+  roughly half a second per character, so wait for the result (up to two
+  minutes).
+
+`set_text` and `type_keyboard` remain as low-level commands for old shortcuts.
 
 ### `key`: navigation and number keys
 

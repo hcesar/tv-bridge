@@ -4,7 +4,8 @@ An Android phone remote for a TV running TV Bridge. It shows the TV screen
 (refreshed every 2 seconds) and has a D-pad with OK, Back, Home, Play/Pause,
 Volume and number keys 0-9 (below the D-pad in portrait, beside it in
 landscape; they need TV Bridge 1.6+ and work only where the TV screen has a
-focused text field or a numeric keypad). In a PIN field each extra digit is
+focused text field or a numeric keypad). A text box sends a whole text (Send button or
+the phone keyboard's Send/Enter; needs TV Bridge 1.9+). In a PIN field each extra digit is
 pasted on the TV, which clears the TV's clipboard. Tapping the picture clicks that point on the TV. It talks to the
 same relay as any other TV Bridge controller, so the phone does not need to be
 on the TV's network. Requires Android 7.0 (API 24) or newer.
@@ -36,6 +37,12 @@ The app connects straight away next time. *Disconnect* erases it.
 - Buttons are disabled while the TV is offline or not responding, so no key
   press is accepted while disconnected. The updated relay rejects offline
   requests and gives Remote commands a five-second queue lifetime.
+- Send types the box's text on the TV with `type_text` (up to 200 characters,
+  replacing what was there; it does not press the TV's enter). Open the app's
+  search first. Buttons and taps are disabled while it types. The line below
+  shows the route used, whether it was verified, and changed or skipped
+  characters. The box is emptied only on success; it keeps the text on failure,
+  on a mismatch, or if you leave the app before the answer arrives.
 - DRM-protected video shows as a black picture. That is expected.
 - The next preview request discards the previous result on updated relays.
   Older relays use a zero-length `wait` with the same ID to replace the image.

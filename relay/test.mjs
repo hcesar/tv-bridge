@@ -37,12 +37,12 @@ test("control batches stay intact and FIFO, legacy poll shape remains readable",
   const { call, tokenHash } = fixture();
   await call("register", { tokenHash });
   for (const names of [["state"], ["screenshot"], ["key"], ["state", "volume", "screenshot"],
-                       ["click_xy"], ["media"], ["key"]]) {
+                       ["click_xy"], ["media"], ["key"], ["type_text"]]) {
     await call("commands", { commands: names.map(cmd => ({ cmd })) });
   }
   const { commands } = await call("poll?wait=0");
   assert.deepEqual(commands.map(c => c.cmd.cmd),
-    ["key", "state", "volume", "screenshot", "click_xy", "media", "key", "state", "screenshot"]);
+    ["key", "state", "volume", "screenshot", "click_xy", "media", "key", "type_text", "state", "screenshot"]);
   assert.equal(commands[1].batch, commands[3].batch);
   assert.notEqual(commands[0].batch, commands[6].batch);
   assert.ok(commands.every(c => c.cmd.id === c.id && c.ts));

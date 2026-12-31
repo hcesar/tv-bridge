@@ -79,14 +79,25 @@ Commands: `state`, `read_screen` (`maxNodes` ≤ 900), `read_windows`,
 `prime`, `disney`, `globoplay`, `tvbridge`), `open_url` (allowlisted
 streaming domains only, optional `app` to pin the package),
 `click_text`, `click_xy` (`{x,y}` or `{nx,ny}` fractions), `swipe`,
-`click_focused`, `set_text` (`submit` optional), `type_keyboard`
-(types on the on-screen keyboard, key by key), `key`
+`click_focused`, `type_text` (**use this to type**, see below), `set_text`
+(`submit` optional), `type_keyboard` (low level, key by key), `key`
 (`back|home|up|down|left|right|ok|play_pause`, a digit `0`-`9`, or a digit
 string such as `1234`; see below), `volume`
 (`delta`/`level`), `media` (`play|pause|next|previous`), `wait` (`ms`),
 `wait_for_text`, plus the shortcut commands above and the built-in
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
 `resume_continue_watching` for Max.
+
+To type anything (a search, a name, an e-mail) use one command, not
+`set_text` or manual `type_keyboard`:
+`{"cmd":"type_text","text":"Coração Valente"}` (optional `submit`, `append`;
+max 200 characters; replaces the old content by default). It sets the focused
+field, else types on the on-screen keyboard, else fills the only text field;
+open the app's search first. On a keyboard, accents without a key are dropped
+and characters without a key are skipped (`normalized`, `skipped` in the
+result). Check `verified`: when `false`, `read_screen` before going on. It can
+take up to two minutes, so keep waiting on `results`; do not re-send. Details
+in README.md.
 
 Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
 `{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is
