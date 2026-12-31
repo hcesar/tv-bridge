@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "app/**"
+      - "remote/**"
       - "tools/**"
       - ".github/workflows/release.yml"
   workflow_dispatch:
@@ -42,8 +43,11 @@ jobs:
             openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in /tmp/keystore.enc -out app/debug.keystore -pass pass:"$KEYSTORE_PASSPHRASE"
           fi
 
-      - name: Build release APK
+      - name: Build TV Bridge APK
         run: bash app/build.sh
+
+      - name: Build TV Remote APK
+        run: bash remote/build.sh
 
       - name: Publish GitHub Release
         env:
@@ -60,9 +64,9 @@ jobs:
           fi
           echo "Releasing $TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" app/tv-bridge.apk --clobber
+            gh release upload "$TAG" app/tv-bridge.apk remote/tv-remote.apk --clobber
           else
-            gh release create "$TAG" app/tv-bridge.apk \
+            gh release create "$TAG" app/tv-bridge.apk remote/tv-remote.apk \
               --title "TV Bridge $TAG" \
-              --notes "TV Bridge $TAG — install manually (see README: this kind of app is not distributed through Google Play)."
+              --notes "TV Bridge $TAG — tv-bridge.apk installs on the TV/stick, tv-remote.apk is the phone remote control. Install manually (see README: this kind of app is not distributed through Google Play)."
           fi
