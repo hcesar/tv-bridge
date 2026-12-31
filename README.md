@@ -29,7 +29,7 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   (allowlisted streaming apps), `open_url` (allowlisted streaming
   domains), `click_text`, `click_xy`, `type_text`, `type_keyboard`, `key`
   (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
-  `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
+  `wait_for`, `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
   and press play", replayable with one command.
 - Screen reading and clicking use an Android **AccessibilityService**;
@@ -48,7 +48,7 @@ media, `type_text` or clicks go ahead of pending screenshots and state reads. Co
 remain FIFO. Each POST is a batch that stops at its first error. A standalone
 screenshot can run alongside controls. The first result reports relay and
 device queue time (`relayQueueMs`, `tvQueueMs`) separately from command `ms`.
-Navigation returns the current focus immediately. Use `wait_for_text` when
+Navigation returns the current focus immediately. Use `wait_for` when
 a later step depends on a screen transition.
 
 Screenshot defaults are `maxWidth: 960` (320–1280), `quality: 70` (30–95)
@@ -56,6 +56,51 @@ and `maxBytes: 460800` (16384–460800). With `skipUnchanged: true`, pass
 the last received `frameHash` as `previousHash` on the next request.
 An identical JPEG returns `unchanged: true` and its byte count without
 `base64`. Omit the hash to request a fresh image.
+
+### `wait_for` (1.14+)
+
+Use the same command on its own or as a shortcut step. The TV checks
+immediately and repeats until all supplied conditions hold in one poll.
+
+```json
+{"cmd":"wait_for","timeoutMs":20000,"pollMs":400,"package":"disney","text":"ASSISTIR"}
+```
+
+- `text` and `textAbsent` check for a substring in any node or in none of
+  them. `focused` checks the focused label. Matching ignores case, accents
+  and extra whitespace, as in `wait_for_text`. A search field can match too.
+- `package` accepts a foreground package name or an `open_app` alias
+  such as `youtube`, which matches any of its listed packages.
+- `minNodes` sets a positive minimum node count. Use `1` for a non-empty tree.
+- `screenChanged: true` compares the current frame with the first successful
+  capture of this wait. `screenStable: true` requires two consecutive
+  identical reduced frames at least 800 ms apart.
+
+Supply at least one condition. With `any`, one whole group must match
+along with all conditions outside the array. For example, wait for either
+a focused play button or a populated screen containing the play label
+while Disney+ is in front.
+
+```json
+{"cmd":"wait_for","package":"disney","any":[{"focused":"ASSISTIR"},{"text":"ASSISTIR","minNodes":20}]}
+```
+
+Prime Video can expose an empty tree. If a transition is still expected,
+wait for the screen to change and then settle. Omit `screenChanged` if
+the menu may already be open.
+
+```json
+{"cmd":"wait_for","package":"prime","screenChanged":true,"screenStable":true,"timeoutMs":30000}
+```
+
+Check the menu with `screenshot`. Animation can prevent stability and a
+black DRM frame can look stable even during playback.
+
+`timeoutMs` defaults to 15000 (clamped to 1000–120000). `pollMs` defaults
+to 400 (100–5000, minimum 800 for frame checks). Capture failures are
+retried. Success returns `satisfied`, `elapsedMs`, `polls` and observed
+screen details without image data. A timeout stops the batch or shortcut
+and reports the last observations, including any persistent capture error.
 
 ### `type_text`: send a whole text
 

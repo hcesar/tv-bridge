@@ -70,6 +70,14 @@ public class TvAccessibilityService extends AccessibilityService {
 
     public String foregroundPackage() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
+        try {
+            return foregroundPackage(root);
+        } finally {
+            if (root != null) root.recycle();
+        }
+    }
+
+    String foregroundPackage(AccessibilityNodeInfo root) {
         if (root != null && root.getPackageName() != null) {
             return root.getPackageName().toString();
         }
@@ -504,7 +512,7 @@ public class TvAccessibilityService extends AccessibilityService {
     private void collect(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> out) {
         if (node == null || out.size() > 1200) return;
         out.add(node);
-        for (int i = 0; i < node.getChildCount(); i++) collect(node.getChild(i), out);
+        for (int i = 0; out.size() <= 1200 && i < node.getChildCount(); i++) collect(node.getChild(i), out);
     }
 
     private String nodeLabelNorm(AccessibilityNodeInfo node) {
@@ -781,6 +789,33 @@ public class TvAccessibilityService extends AccessibilityService {
 
     /** Screenshot JPEG reduzido em base64 (limite ~450 KB), bloqueante. */
     public org.json.JSONObject screenshotJpeg(org.json.JSONObject cmd) throws Exception {
+        Bitmap bmp = captureBitmap(10000);
+        try {
+            return encodeScreenshot(bmp, cmd);
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    byte[] frameHash(long timeoutMs) throws Exception {
+        Bitmap bmp = captureBitmap(Math.min(10000, timeoutMs));
+        try {
+            int w = Math.min(160, bmp.getWidth());
+            int h = Math.max(1, bmp.getHeight() * w / bmp.getWidth());
+            Bitmap small = Bitmap.createScaledBitmap(bmp, w, h, true);
+            try {
+                java.nio.ByteBuffer pixels = java.nio.ByteBuffer.allocate(small.getByteCount());
+                small.copyPixelsToBuffer(pixels);
+                return java.security.MessageDigest.getInstance("SHA-256").digest(pixels.array());
+            } finally {
+                if (small != bmp) small.recycle();
+            }
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    private Bitmap captureBitmap(long timeoutMs) throws Exception {
         java.util.concurrent.CompletableFuture<ScreenshotResult> capture =
                 new java.util.concurrent.CompletableFuture<>();
         takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
@@ -795,10 +830,11 @@ public class TvAccessibilityService extends AccessibilityService {
         });
         ScreenshotResult result;
         try {
-            result = capture.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            result = capture.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException | InterruptedException e) {
             if (!capture.cancel(false)) capture.thenAccept(r -> r.getHardwareBuffer().close());
-            throw new Exception("Screenshot timed out or interrupted");
+            if (e instanceof InterruptedException) throw e;
+            throw new Exception("Screenshot timed out");
         }
         // Copy and encode on the caller's worker, outside the main-thread callback.
         Bitmap bmp;
@@ -812,11 +848,7 @@ public class TvAccessibilityService extends AccessibilityService {
             }
         }
         if (bmp == null) throw new Exception("Empty screenshot");
-        try {
-            return encodeScreenshot(bmp, cmd);
-        } finally {
-            bmp.recycle();
-        }
+        return bmp;
     }
 
     private org.json.JSONObject encodeScreenshot(Bitmap bmp, org.json.JSONObject cmd) throws Exception {

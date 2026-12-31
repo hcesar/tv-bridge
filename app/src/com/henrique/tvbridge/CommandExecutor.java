@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.13";
+    public static final String VERSION = "1.14";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -124,6 +124,7 @@ public final class CommandExecutor {
                 Thread.sleep(ms);
                 return new JSONObject().put("waitedMs", ms);
             }
+            case "wait_for": return new WaitFor(requireService(), cmd).run();
             case "wait_for_text": return waitForText(cmd);
             case "shortcut": return shortcut(cmd);
             case "save_shortcut": return saveShortcut(context, cmd);

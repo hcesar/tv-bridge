@@ -1,15 +1,15 @@
 {
   "name": "disney-search-play",
-  "description": "Disney+ (TV): open search, type {{query}} on the on-screen keyboard, open the first matching title and press play. Learned on TCL Google TV (Android 12); the sidebar search icon is not in the accessibility tree, so the search deep link is the entry point.",
+  "description": "Disney+ (TV): open search, type {{query}} on the on-screen keyboard, open the first matching title and press play. Learned on TCL Google TV (Android 12). The sidebar search icon is not in the accessibility tree, so the search deep link is the entry point. Wait for the keyboard and let results settle because the search field also matches the query. Allow two seconds for player startup before checking playback in read_screen.",
   "steps": [
     {"cmd": "open_url", "app": "disney", "url": "https://www.disneyplus.com/search"},
-    {"cmd": "wait", "ms": 6000},
+    {"cmd": "wait_for", "package": "disney", "minNodes": 20, "timeoutMs": 30000},
     {"cmd": "type_keyboard", "text": "{{query}}"},
-    {"cmd": "wait", "ms": 4000},
+    {"cmd": "wait_for", "text": "{{query}}", "screenStable": true, "timeoutMs": 25000},
     {"cmd": "click_text", "text": "{{query}}"},
-    {"cmd": "wait", "ms": 5000},
+    {"cmd": "wait_for", "text": "ASSISTIR", "timeoutMs": 25000},
     {"cmd": "click_text", "text": "ASSISTIR"},
-    {"cmd": "wait", "ms": 6000},
+    {"cmd": "wait", "ms": 2000},
     {"cmd": "read_screen", "maxNodes": 60}
   ]
 }

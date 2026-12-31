@@ -69,6 +69,11 @@ just calls it. Prefer parameterized shortcuts (`{{query}}`) over
 one-off title-specific ones. If a shortcut breaks (layout changed),
 re-learn it manually and overwrite it with `save_shortcut`.
 
+Prefer `wait_for` to a fixed `wait` in shortcuts. Wait for a sign that the
+next action is available, e.g. `{"cmd":"wait_for","package":"disney","text":"ASSISTIR","timeoutMs":25000}`.
+A timeout stops the shortcut. Inspect the last screen before retrying.
+For an empty tree, try `screenStable: true` and verify the menu with a screenshot.
+
 ## Piloting manually (learning a new app)
 
 Loop: `state` → `read_screen` → act → `read_screen` again. Never act
@@ -84,7 +89,7 @@ streaming domains only, optional `app` to pin the package),
 (`back|home|up|down|left|right|ok|play_pause`, a digit `0`-`9`, or a digit
 string such as `1234`; see below), `volume`
 (`delta`/`level`), `media` (`play|pause|next|previous`), `wait` (`ms`),
-`wait_for_text`, plus the shortcut commands above and the built-in
+`wait_for`, `wait_for_text`, plus the shortcut commands above and the built-in
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
 `resume_continue_watching` for Max.
 
