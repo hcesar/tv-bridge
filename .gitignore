@@ -1,0 +1,7 @@
+app/build/
+app/*.apk
+app/*.idsig
+app/debug.keystore
+relay/node_modules/
+relay/dist/
+icon.png
