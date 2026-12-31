@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.6";
+    public static final String VERSION = "1.7";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -105,7 +105,7 @@ public final class CommandExecutor {
         switch (name) {
             case "state": return state(context);
             case "read_screen": return readScreen(cmd);
-            case "screenshot": return requireService().screenshotJpeg(cmd.optInt("maxWidth", 960));
+            case "screenshot": return requireService().screenshotJpeg(cmd);
             case "open_app": return openApp(context, cmd);
             case "open_url": return openUrl(context, cmd);
             case "read_windows": return readWindows(cmd);
@@ -395,7 +395,7 @@ public final class CommandExecutor {
                     + " (" + dm.widthPixels + "x" + dm.heightPixels + ")");
         }
         if (!svc.tapAtPublic(x, y)) throw new Exception("gesto de toque recusado");
-        Thread.sleep(800);
+        Thread.sleep(cmd.optBoolean("quickTap") ? 110 : 800);
         return new JSONObject().put("tapped", x + "," + y);
     }
 
@@ -502,7 +502,6 @@ public final class CommandExecutor {
             case "play_pause": return mediaKey(svc);
             default: throw new Exception("tecla desconhecida: " + keyName);
         }
-        Thread.sleep(500);
         JSONObject data = new JSONObject().put("key", keyName).put("ok", ok);
         AccessibilityNodeInfo focused = svc.focusedNode();
         data.put("focusedLabel", focused == null ? JSONObject.NULL
@@ -536,6 +535,8 @@ public final class CommandExecutor {
                 usedPaste = true;
                 inField.setLength(0);
             } else if (clickKeypadDigit(svc, digit)) {
+                // Field and paste paths already wait for verification. Keep keypad debounce.
+                Thread.sleep(300);
                 usedKeypad = true;
                 inField.setLength(0);
             } else {
@@ -543,7 +544,6 @@ public final class CommandExecutor {
                         + " (" + i + " typed): no focused editable field accepted it and no "
                         + "on-screen numeric keypad (all of 0-9) was found");
             }
-            Thread.sleep(300);
         }
         List<String> via = new ArrayList<>();
         if (usedField) via.add("focusedField");

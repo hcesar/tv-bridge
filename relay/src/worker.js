@@ -35,9 +35,21 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+// Old queue entries have no boundaries. Keep them together as one FIFO batch.
+function prioritized(queue) {
+  const batches = [];
+  for (const entry of queue) {
+    if (!batches.length || batches.at(-1)[0].batch !== entry.batch) batches.push([]);
+    batches.at(-1).push(entry);
+  }
+  const priority = batch => batch.some(({ cmd }) => /^(key|volume|media|click_.*)$/.test(cmd.cmd));
+  return batches.sort((a, b) => Number(priority(b)) - Number(priority(a))).flat();
+}
+
 export class Room {
   constructor(state) {
     this.state = state;
+    this.removed = new Set();
     this.pollWaiters = new Set();
     this.resultWaiters = new Set();
   }
@@ -49,20 +61,45 @@ export class Room {
     return this.data;
   }
 
+  // Keep only a small index in room. Migrate legacy inline results on the
+  // next mutation. Issue writes together under the Durable Object storage gate.
   async save() {
-    await this.state.storage.put("room", this.data);
-    await this.state.storage.setAlarm(Date.now() + 60 * 60 * 1000);
+    const writes = [];
+    for (const [id, entry] of Object.entries(this.data.results)) {
+      if (!entry.result) continue;
+      const key = "result:" + crypto.randomUUID();
+      writes.push(this.state.storage.put(key, entry.result));
+      this.data.results[id] = { ts: entry.ts, key };
+    }
+    const keys = [...this.removed];
+    this.removed.clear();
+    for (let i = 0; i < keys.length; i += 128) {
+      writes.push(this.state.storage.delete(keys.slice(i, i + 128)));
+    }
+    writes.push(this.state.storage.put("room", this.data));
+    if (!this.alarmAt || this.alarmAt <= Date.now()) {
+      this.alarmAt = Date.now() + 60 * 60 * 1000;
+      writes.push(this.state.storage.setAlarm(this.alarmAt));
+    }
+    await Promise.all(writes);
+  }
+
+  forget(id) {
+    const entry = this.data.results[id];
+    if (entry?.key) this.removed.add(entry.key);
+    delete this.data.results[id];
   }
 
   prune() {
     const now = Date.now();
-    this.data.queue = this.data.queue.filter((c) => now - c.ts < COMMAND_TTL_MS);
+    this.data.queue = this.data.queue.filter(c => now - c.ts < (c.ttl ?? COMMAND_TTL_MS));
     for (const [id, r] of Object.entries(this.data.results)) {
-      if (now - r.ts > RESULT_TTL_MS) delete this.data.results[id];
+      if (now - r.ts > RESULT_TTL_MS) this.forget(id);
     }
   }
 
   async alarm() {
+    this.alarmAt = 0;
     const data = await this.load();
     if (!data) return;
     if (Date.now() - data.lastActivity > ROOM_TTL_MS) {
@@ -146,13 +183,13 @@ export class Room {
       data.lastSeen = Date.now();
       const wait = Math.min(25, Math.max(0, parseInt(url.searchParams.get("wait") || "25", 10) || 0));
       if (data.queue.length === 0 && wait > 0) {
-        await this.save();
         await this.waitFor(this.pollWaiters, wait * 1000);
         await this.load();
         this.prune();
       }
-      const commands = this.data.queue.splice(0, this.data.queue.length);
+      const commands = prioritized(this.data.queue.splice(0));
       this.data.lastSeen = Date.now();
+      for (const entry of commands) entry.relayQueueMs = this.data.lastSeen - entry.ts;
       await this.save();
       return json({ ok: true, commands });
     }
@@ -165,7 +202,10 @@ export class Room {
       const results = Array.isArray(body.results) ? body.results : [body];
       for (const r of results) {
         if (r && typeof r.id === "string") {
-          data.results[r.id] = { ts: Date.now(), result: r };
+          this.forget(r.id);
+          Object.defineProperty(data.results, r.id, {
+            value: { ts: Date.now(), result: r }, enumerable: true, configurable: true, writable: true,
+          });
         }
       }
       data.lastSeen = Date.now();
@@ -184,6 +224,9 @@ export class Room {
         return json({ ok: false, error: "commands deve ter de 1 a 50 itens" }, 400);
       }
       const ids = [];
+      const batch = crypto.randomUUID();
+      const ts = Date.now();
+      const entries = [];
       for (const cmd of list) {
         if (!cmd || typeof cmd !== "object" || typeof cmd.cmd !== "string") {
           return json({ ok: false, error: "cada comando precisa de {cmd: string}" }, 400);
@@ -191,12 +234,21 @@ export class Room {
         const id = typeof cmd.id === "string" && cmd.id ? cmd.id : crypto.randomUUID();
         cmd.id = id;
         ids.push(id);
-        data.queue.push({ id, cmd, ts: Date.now() });
+        entries.push({ id, cmd, ts, batch });
       }
+      if (body.onlineOnly && ts - data.lastSeen >= 40000) {
+        return json({ ok: true, ids: [], deviceOnline: false });
+      }
+      if (body.onlineOnly) {
+        for (const entry of entries) entry.ttl = 5000;
+      }
+      if (typeof body.discardResult === "string") this.forget(body.discardResult);
+      data.queue.push(...entries);
       await this.save();
       this.wake(this.pollWaiters);
       return json({
         ok: true,
+        canDiscard: true,
         ids,
         deviceOnline: Date.now() - data.lastSeen < 40000,
         lastSeen: data.lastSeen || null,
@@ -210,12 +262,14 @@ export class Room {
       for (;;) {
         await this.load();
         this.prune();
-        const pending = ids.filter((id) => !this.data.results[id]);
+        const pending = ids.filter((id) => !Object.hasOwn(this.data.results, id));
         if (pending.length === 0 || Date.now() >= deadline) {
-          const results = {};
-          for (const id of ids) {
-            if (this.data.results[id]) results[id] = this.data.results[id].result;
-          }
+          const results = Object.create(null);
+          await Promise.all(ids.map(async id => {
+            if (!Object.hasOwn(data.results, id)) return;
+            const entry = data.results[id];
+            results[id] = entry.result ?? await this.state.storage.get(entry.key);
+          }));
           return json({
             ok: true,
             results,
@@ -229,7 +283,6 @@ export class Room {
     }
 
     if (action === "status" && request.method === "GET") {
-      await this.save();
       return json({
         ok: true,
         deviceOnline: Date.now() - data.lastSeen < 40000,

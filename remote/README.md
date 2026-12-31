@@ -29,13 +29,17 @@ The app connects straight away next time. *Disconnect* erases it.
 ## Behaviour
 
 - Screenshots are requested only while the app is in the foreground. If one is
-  slow, cycles are skipped instead of piling up.
+  slow, cycles are skipped instead of piling up. Remote 1.3 sends buttons
+  and taps in order on a separate thread. With TV Bridge 1.7 the preview
+  requests a 640 px JPEG at quality 55 (96 KiB maximum). Identical frames
+  keep the previous picture without transferring the JPEG again.
 - Buttons are disabled while the TV is offline or not responding, so no key
-  press gets queued and runs later.
+  press is accepted while disconnected. The updated relay rejects offline
+  requests and gives Remote commands a five-second queue lifetime.
 - DRM-protected video shows as a black picture. That is expected.
-- The relay stores results for 10 minutes in a size-limited record. After
-  reading a screenshot, the app overwrites it by sending a zero-length `wait`
-  command with the same id. Keep this if you change the protocol code.
+- The next preview request discards the previous result on updated relays.
+  Older relays use a zero-length `wait` with the same ID to replace the image.
+  Remaining results expire after ten minutes.
 
 ## Build
 

@@ -9,19 +9,17 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * One worker thread does all the talking to the relay, one request at a time,
- * so requests never pile up. User commands go first; otherwise a screenshot is
- * requested every 2 seconds (a slow one makes the next cycles be skipped).
+ * Separate screenshot and FIFO input workers. Each waits for its own results.
  *
  * Single use: start() once, stop() once. No Android classes here.
  */
 final class Session implements Runnable {
     enum State { CONNECTING, ONLINE, OFFLINE, NOT_RESPONDING, ERROR }
 
-    /** Called on the worker thread. */
+    /** Called on either worker thread. */
     interface Listener {
         void onState(State state, String detail);
 
@@ -61,7 +59,10 @@ final class Session implements Runnable {
     private final String idPrefix = "rc-" + Long.toString(System.currentTimeMillis(), 36)
             + "-" + Integer.toString(new SecureRandom().nextInt(1 << 30), 36) + "-";
     private final Thread thread = new Thread(this, "tvremote-session");
-    private int counter;
+    private final Thread controls = new Thread(this::controlLoop, "tvremote-input");
+    private final AtomicInteger counter = new AtomicInteger();
+    private String previousHash;
+    private boolean canDiscard;
     private String pendingShot;
     private long pendingSince;
     private String pendingState;
@@ -78,18 +79,38 @@ final class Session implements Runnable {
 
     void start() {
         thread.start();
+        controls.start();
     }
 
     void stop() {
         stopped = true;
         // Wakes an idle worker; a request already in flight just finishes.
         thread.interrupt();
+        controls.interrupt();
     }
 
     /** Queues a user command. Ignored while the TV is not online, so nothing runs late. */
     void send(String label, JSONObject command) {
         if (state == State.ONLINE && !stopped && !inputs.offer(new Input(label, command))) {
             listener.onMessage(label + ": not sent, the TV is still busy");
+        }
+    }
+
+    private void controlLoop() {
+        while (!stopped) {
+            try {
+                Input input = inputs.take();
+                if (stopped) return;
+                if (state != State.ONLINE || System.currentTimeMillis() - input.at >= STALE_INPUT_MS) {
+                    inputs.clear();
+                    continue;
+                }
+                execute(input);
+            } catch (InterruptedException e) {
+                return;
+            } catch (IOException | JSONException e) {
+                set(State.ERROR, "Command not confirmed. Check your connection.");
+            }
         }
     }
 
@@ -100,16 +121,8 @@ final class Session implements Runnable {
         while (!stopped) {
             long pause = 0;
             try {
-                Input input = inputs.poll(
-                        Math.max(0, nextShot - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+                Thread.sleep(Math.max(0, nextShot - System.currentTimeMillis()));
                 if (stopped) break;
-                if (input != null) {
-                    if (state == State.ONLINE
-                            && System.currentTimeMillis() - input.at < STALE_INPUT_MS) {
-                        execute(input);
-                    }
-                    continue;
-                }
                 screenshotCycle();
             } catch (InterruptedException e) {
                 break;
@@ -139,20 +152,34 @@ final class Session implements Runnable {
                 return;
             }
             String id = nextId();
-            JSONArray batch = tombstones();
-            // A cheap "state" goes first (a failing screenshot would stop the batch) and only
-            // every STATE_PERIOD_MS; its result is read right after the screenshot's.
+            // Keep the screenshot a standalone batch so TV Bridge can run it concurrently.
+            JSONArray housekeeping = canDiscard ? new JSONArray() : tombstones();
             if (System.currentTimeMillis() - lastStateAt >= STATE_PERIOD_MS) {
                 lastStateAt = System.currentTimeMillis();
                 pendingState = nextId();
-                batch.put(new JSONObject().put("id", pendingState).put("cmd", "state"));
+                housekeeping.put(new JSONObject().put("id", pendingState).put("cmd", "state"));
             }
-            batch.put(new JSONObject().put("id", id).put("cmd", "screenshot").put("maxWidth", 960));
-            JSONObject answer = relay.send(batch);
+            if (housekeeping.length() > 0) {
+                if (!relay.send(housekeeping).optBoolean("deviceOnline")) {
+                    set(State.OFFLINE, "");
+                    return;
+                }
+                if (!canDiscard) spent.clear();
+            }
+            if (stopped) return;
+            JSONObject shot = new JSONObject().put("id", id).put("cmd", "screenshot")
+                    .put("maxWidth", 640).put("quality", 55).put("maxBytes", 96 * 1024)
+                    .put("skipUnchanged", true).put("previousHash", previousHash);
+            JSONObject answer = relay.send(new JSONArray().put(shot),
+                    spent.isEmpty() ? null : spent.get(0));
+            canDiscard = answer.optBoolean("canDiscard");
             spent.clear();
+            if (!answer.optBoolean("deviceOnline")) {
+                set(State.OFFLINE, "");
+                return;
+            }
             pendingShot = id;
             pendingSince = System.currentTimeMillis();
-            if (!answer.optBoolean("deviceOnline")) set(State.OFFLINE, "");
         }
         JSONObject result = await(pendingShot,
                 state == State.OFFLINE || state == State.NOT_RESPONDING ? 0 : RESULT_TIMEOUT_S);
@@ -175,7 +202,10 @@ final class Session implements Runnable {
             set(State.ONLINE, "");
             JSONObject data = result.optJSONObject("data");
             String jpeg = data == null ? "" : data.optString("base64");
-            if (!jpeg.isEmpty()) listener.onScreenshot(jpeg);
+            if (!jpeg.isEmpty()) {
+                listener.onScreenshot(jpeg);
+                previousHash = data.optString("frameHash", "");
+            }
         } else {
             // The TV answered, so it is online; some screens refuse capture.
             if (accessibilityOff || result.optString("error").contains("accessibility is off")) {
@@ -190,10 +220,10 @@ final class Session implements Runnable {
     private void readState() throws IOException, JSONException {
         if (pendingState == null) return;
         String id = pendingState;
-        pendingState = null;
         JSONObject result = await(id, 0);
         if (result == null) return;
-        spent.add(id);
+        pendingState = null;
+        if (!canDiscard) spent.add(id);
         JSONObject data = result.optJSONObject("data");
         if (data != null && data.has("accessibility")) {
             accessibilityOff = !data.optBoolean("accessibility");
@@ -203,6 +233,7 @@ final class Session implements Runnable {
     private void execute(Input input) throws IOException, JSONException {
         String id = nextId();
         JSONObject command = new JSONObject(input.command.toString()).put("id", id);
+        if ("click_xy".equals(command.optString("cmd"))) command.put("quickTap", true);
         if (!relay.send(new JSONArray().put(command)).optBoolean("deviceOnline")) {
             set(State.OFFLINE, "");
             inputs.clear();
@@ -240,7 +271,7 @@ final class Session implements Runnable {
     }
 
     /**
-     * The relay keeps every result for 10 minutes inside one size-limited
+     * The legacy relay keeps every result for 10 minutes inside one size-limited
      * storage value, so a screenshot every 2 s would overflow it. Running a
      * no-op under an already-read screenshot id replaces the image with a few
      * bytes.
@@ -254,6 +285,7 @@ final class Session implements Runnable {
     }
 
     private void cleanUp() {
+        if (canDiscard) return;
         if (pendingShot != null) spent.add(pendingShot);
         if (spent.isEmpty() || state != State.ONLINE) return;
         Thread.interrupted();
@@ -265,11 +297,12 @@ final class Session implements Runnable {
     }
 
     private String nextId() {
-        return idPrefix + (++counter);
+        return idPrefix + counter.incrementAndGet();
     }
 
-    private void set(State next, String detail) {
+    private synchronized void set(State next, String detail) {
         state = next;
+        if (next != State.ONLINE) inputs.clear();
         if (!stopped) listener.onState(next, detail);
     }
 }

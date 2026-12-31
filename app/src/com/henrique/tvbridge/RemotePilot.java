@@ -3,6 +3,7 @@ package com.henrique.tvbridge;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Base64;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -17,6 +18,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Remote control remota: a TV faz long-poll de saída para o relay
@@ -38,7 +41,9 @@ public final class RemotePilot {
 
     private final Context context;
     private final SharedPreferences prefs;
-    private Thread thread;
+    private volatile Thread thread;
+    private final ExecutorService actions = Executors.newSingleThreadExecutor();
+    private final ExecutorService captures = Executors.newSingleThreadExecutor();
     private volatile boolean running;
     private volatile String status = "off";
     private volatile String lastCommand = "";
@@ -137,29 +142,59 @@ public final class RemotePilot {
     }
 
     private void loop() {
-        while (running && isEnabled()) {
+        while (running && thread == Thread.currentThread() && isEnabled()) {
             try {
                 if (!prefs.getBoolean("registered", false)) register();
                 status = "waiting for commands";
                 JSONObject resp = httpJson("GET", "/r/" + roomId() + "/poll?wait=25", null, 35000);
                 lastPollOk = System.currentTimeMillis();
                 JSONArray commands = resp.optJSONArray("commands");
-                if (commands != null && commands.length() > 0) {
-                    status = "running " + commands.length() + " command(s)";
-                    JSONArray results = CommandExecutor.executeBatch(context, commands);
-                    JSONObject body = new JSONObject();
-                    body.put("results", results);
-                    httpJson("POST", "/r/" + roomId() + "/result", body, 20000);
-                    status = "waiting for commands";
-                }
-            } catch (InterruptedException e) {
-                return;
+                if (commands != null) dispatch(commands, Thread.currentThread());
             } catch (Exception e) {
                 if (String.valueOf(e.getMessage()).contains("404"))
                     prefs.edit().putBoolean("registered", false).apply();
                 status = "network error: " + e.getMessage();
                 sleepQuietly(3000);
             }
+        }
+    }
+
+    private void dispatch(JSONArray commands, Thread owner) throws Exception {
+        long received = SystemClock.elapsedRealtime();
+        String resultPath = "/r/" + roomId() + "/result";
+        for (int i = 0; i < commands.length() && thread == owner; ) {
+            JSONObject first = commands.getJSONObject(i);
+            String id = first.optString("batch");
+            JSONArray batch = new JSONArray();
+            // A legacy poll has no batch boundaries. Preserve its original order.
+            do {
+                batch.put(commands.get(i++));
+            } while (i < commands.length() && id.equals(commands.getJSONObject(i).optString("batch")));
+            JSONObject cmd = first.optJSONObject("cmd");
+            boolean shot = batch.length() == 1 && cmd != null && "screenshot".equals(cmd.optString("cmd"));
+            (shot ? captures : actions).execute(() -> {
+                if (thread != owner) return;
+                try {
+                    long queued = SystemClock.elapsedRealtime() - received;
+                    long relayMs = first.optLong("relayQueueMs", 0);
+                    JSONArray results;
+                    if (first.has("ttl") && queued + relayMs >= first.getLong("ttl")) {
+                        results = new JSONArray().put(new JSONObject().put("id", first.getString("id"))
+                                .put("cmd", cmd.getString("cmd")).put("ok", false)
+                                .put("error", "Command expired in queue"));
+                    } else {
+                        results = CommandExecutor.executeBatch(context, batch);
+                    }
+                    JSONObject head = results.getJSONObject(0);
+                    head.put("tvQueueMs", queued);
+                    if (first.has("relayQueueMs")) head.put("relayQueueMs", relayMs);
+                    if (thread != owner) return;
+                    httpJson("POST", resultPath,
+                            new JSONObject().put("results", results), 20000);
+                } catch (Exception e) {
+                    if (thread == owner) status = "result upload failed";
+                }
+            });
         }
     }
 

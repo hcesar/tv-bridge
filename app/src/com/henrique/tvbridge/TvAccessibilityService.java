@@ -779,73 +779,78 @@ public class TvAccessibilityService extends AccessibilityService {
     }
 
     /** Screenshot JPEG reduzido em base64 (limite ~450 KB), bloqueante. */
-    public org.json.JSONObject screenshotJpeg(int maxWidth) throws Exception {
-        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        final Bitmap[] holder = new Bitmap[1];
-        final String[] error = {null};
-        handler.post(() -> {
-            handler.postDelayed(() -> {
-                try {
-                    takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-                        @Override
-                        public void onSuccess(ScreenshotResult result) {
-                            try {
-                                HardwareBuffer buffer = result.getHardwareBuffer();
-                                Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-                                holder[0] = hw == null ? null : hw.copy(Bitmap.Config.ARGB_8888, false);
-                                buffer.close();
-                                if (holder[0] == null) error[0] = "screenshot vazio";
-                            } catch (Exception e) {
-                                error[0] = "screenshot falhou: " + e.getMessage();
-                            } finally {
-                                latch.countDown();
-                            }
-                        }
-
-                        @Override
-                        public void onFailure(int errorCode) {
-                            error[0] = "screenshot recusado pelo sistema, código " + errorCode
-                                    + " (DRM video may come back black/refused)";
-                            latch.countDown();
-                        }
-                    });
-                } catch (Exception e) {
-                    error[0] = "screenshot exceção: " + e.getMessage();
-                    latch.countDown();
-                }
-            }, 300);
-        });
-        if (!latch.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
-            throw new Exception("screenshot não respondeu em 10s");
-        }
-        if (error[0] != null) throw new Exception(error[0]);
-        Bitmap bmp = holder[0];
-        int width = Math.min(Math.max(320, maxWidth), 1280);
-        int quality = 70;
-        byte[] jpeg = null;
-        for (int attempt = 0; attempt < 4; attempt++) {
-            Bitmap scaled = bmp;
-            if (bmp.getWidth() > width) {
-                int height = Math.max(1, bmp.getHeight() * width / bmp.getWidth());
-                scaled = Bitmap.createScaledBitmap(bmp, width, height, true);
+    public org.json.JSONObject screenshotJpeg(org.json.JSONObject cmd) throws Exception {
+        java.util.concurrent.CompletableFuture<ScreenshotResult> capture =
+                new java.util.concurrent.CompletableFuture<>();
+        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+            @Override public void onSuccess(ScreenshotResult result) {
+                if (!capture.complete(result)) result.getHardwareBuffer().close();
             }
+
+            @Override public void onFailure(int code) {
+                capture.completeExceptionally(new Exception("Screenshot refused: " + code
+                        + " (DRM video may come back black/refused)"));
+            }
+        });
+        ScreenshotResult result;
+        try {
+            result = capture.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException | InterruptedException e) {
+            if (!capture.cancel(false)) capture.thenAccept(r -> r.getHardwareBuffer().close());
+            throw new Exception("Screenshot timed out or interrupted");
+        }
+        // Copy and encode on the caller's worker, outside the main-thread callback.
+        Bitmap bmp;
+        try (HardwareBuffer buffer = result.getHardwareBuffer()) {
+            Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+            if (hw == null) throw new Exception("Empty screenshot");
+            try {
+                bmp = hw.copy(Bitmap.Config.ARGB_8888, false);
+            } finally {
+                hw.recycle();
+            }
+        }
+        if (bmp == null) throw new Exception("Empty screenshot");
+        try {
+            return encodeScreenshot(bmp, cmd);
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    private org.json.JSONObject encodeScreenshot(Bitmap bmp, org.json.JSONObject cmd) throws Exception {
+        int width = Math.min(1280, Math.max(320, cmd.optInt("maxWidth", 960)));
+        int quality = Math.min(95, Math.max(30, cmd.optInt("quality", 70)));
+        int limit = Math.min(450 * 1024, Math.max(16384, cmd.optInt("maxBytes", 450 * 1024)));
+        for (int attempt = 0; attempt < 4; attempt++) {
+            int w = Math.min(width, bmp.getWidth());
+            int h = Math.max(1, bmp.getHeight() * w / bmp.getWidth());
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out);
-            jpeg = out.toByteArray();
-            if (jpeg.length <= 450 * 1024) {
-                org.json.JSONObject data = new org.json.JSONObject();
-                data.put("format", "jpeg");
-                data.put("width", scaled.getWidth());
-                data.put("height", scaled.getHeight());
-                data.put("bytes", jpeg.length);
-                data.put("base64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP));
-                return data;
+            try {
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out))
+                    throw new Exception("JPEG compression failed");
+            } finally {
+                if (scaled != bmp) scaled.recycle();
+            }
+            if (out.size() <= limit) {
+                byte[] jpeg = out.toByteArray();
+                org.json.JSONObject data = new org.json.JSONObject().put("format", "jpeg")
+                        .put("width", w).put("height", h).put("bytes", jpeg.length);
+                if (cmd.optBoolean("skipUnchanged")) {
+                    byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(jpeg);
+                    String hash = android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP);
+                    data.put("frameHash", hash);
+                    boolean same = hash.equals(cmd.optString("previousHash"));
+                    data.put("unchanged", same);
+                    if (same) return data;
+                }
+                return data.put("base64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP));
             }
             width = width * 3 / 4;
             quality = Math.max(30, quality - 15);
         }
-        throw new Exception("screenshot grande demais mesmo reduzido ("
-                + (jpeg == null ? 0 : jpeg.length) + " bytes)");
+        throw new Exception("Screenshot exceeds size limit");
     }
 
     // ---------- salvar em Downloads/TVBridge e Pictures/TVBridge ----------

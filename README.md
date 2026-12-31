@@ -40,6 +40,22 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 The pilot protocol is documented in the relay source
 (`relay/src/worker.js`) and `pilot.py` is a small reference client.
 
+### Control and screenshots
+
+With TV Bridge 1.7 and the updated relay, batches containing keys, volume,
+media or clicks go ahead of pending screenshots and state reads. Controls
+remain FIFO. Each POST is a batch that stops at its first error. A standalone
+screenshot can run alongside controls. The first result reports relay and
+device queue time (`relayQueueMs`, `tvQueueMs`) separately from command `ms`.
+Navigation returns the current focus immediately. Use `wait_for_text` when
+a later step depends on a screen transition.
+
+Screenshot defaults are `maxWidth: 960` (320–1280), `quality: 70` (30–95)
+and `maxBytes: 460800` (16384–460800). With `skipUnchanged: true`, pass
+the last received `frameHash` as `previousHash` on the next request.
+An identical JPEG returns `unchanged: true` and its byte count without
+`base64`. Omit the hash to request a fresh image.
+
 ### `key`: navigation and number keys
 
 `{"cmd":"key","key":"<name>"}` accepts `back`, `home`, `up`, `down`,
@@ -220,7 +236,7 @@ long-poll, logs off). Commands expire after 5 minutes, results after
 re-registers itself with the same URL when it comes back.
 
 ```sh
-cd relay && npm install && npx wrangler deploy
+cd relay && npm install && npm test && npx wrangler deploy
 ```
 
 Then point `RELAY_BASE` in `RemotePilot.java` at your Worker.

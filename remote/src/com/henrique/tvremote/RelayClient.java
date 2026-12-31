@@ -34,7 +34,12 @@ final class RelayClient {
 
     /** POST /commands. The answer has deviceOnline. */
     JSONObject send(JSONArray commands) throws IOException, JSONException {
-        return request("POST", "/commands", new JSONObject().put("commands", commands), 10);
+        return send(commands, null);
+    }
+
+    JSONObject send(JSONArray commands, String discard) throws IOException, JSONException {
+        return request("POST", "/commands", new JSONObject().put("commands", commands)
+                .put("onlineOnly", true).put("discardResult", discard), 10);
     }
 
     /** GET /results, long-polling up to waitSeconds. */
