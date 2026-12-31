@@ -1,8 +1,11 @@
 # TV Remote (phone app)
 
 An Android phone remote for a TV running TV Bridge. It shows the TV screen
-(refreshed every 2 seconds) and has a D-pad with OK, Back, Home, Play/Pause
-and Volume. Tapping the picture clicks that point on the TV. It talks to the
+(refreshed every 2 seconds) and has a D-pad with OK, Back, Home, Play/Pause,
+Volume and number keys 0-9 (below the D-pad in portrait, beside it in
+landscape; they need TV Bridge 1.6+ and work only where the TV screen has a
+focused text field or a numeric keypad). In a PIN field each extra digit is
+pasted on the TV, which clears the TV's clipboard. Tapping the picture clicks that point on the TV. It talks to the
 same relay as any other TV Bridge controller, so the phone does not need to be
 on the TV's network. Requires Android 7.0 (API 24) or newer.
 

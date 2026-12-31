@@ -306,28 +306,49 @@ public class MainActivity extends Activity {
         header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(disconnect, new LinearLayout.LayoutParams(-2, dp(48)));
 
-        pad = column();
-        pad.addView(row(null, key("▲", "Up", "up"), null), rowParams(landscape));
-        pad.addView(row(key("◀", "Left", "left"), key("OK", "OK", "ok"), key("▶", "Right", "right")),
-                rowParams(landscape));
-        pad.addView(row(null, key("▼", "Down", "down"), null), rowParams(landscape));
-        pad.addView(row(key("Back", "Back", "back"), key("Home", "Home", "home"),
-                key("⏯", "Play or pause", "play_pause")), rowParams(landscape));
-        pad.addView(row(volume("Vol −", "Volume down", -1), volume("Vol +", "Volume up", 1)),
-                rowParams(landscape));
+        LinearLayout dpad = column();
+        int dpadHeight = dpadRowHeight();
+        dpad.addView(row(null, key("▲", "Up", "up"), null), rowParams(landscape, dpadHeight));
+        dpad.addView(row(key("◀", "Left", "left"), key("OK", "OK", "ok"), key("▶", "Right", "right")),
+                rowParams(landscape, dpadHeight));
+        dpad.addView(row(null, key("▼", "Down", "down"), null), rowParams(landscape, dpadHeight));
+        dpad.addView(row(key("Back", "Back", "back"), key("Home", "Home", "home"),
+                key("⏯", "Play or pause", "play_pause")), rowParams(landscape, dpadHeight));
+        dpad.addView(row(volume("Vol −", "Volume down", -1), volume("Vol +", "Volume up", 1)),
+                rowParams(landscape, dpadHeight));
+
+        LinearLayout numbers = column();
+        int numberHeight = numberRowHeight();
+        numbers.addView(row(digit(1), digit(2), digit(3)), rowParams(landscape, numberHeight));
+        numbers.addView(row(digit(4), digit(5), digit(6)), rowParams(landscape, numberHeight));
+        numbers.addView(row(digit(7), digit(8), digit(9)), rowParams(landscape, numberHeight));
+        numbers.addView(row(null, digit(0), null), rowParams(landscape, numberHeight));
+
+        // Landscape has little height: the number keys sit beside the D-pad, not under it.
+        if (landscape) {
+            pad = new LinearLayout(this);
+            pad.addView(dpad, new LinearLayout.LayoutParams(0, -1, 1));
+            LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -1, 1);
+            beside.leftMargin = dp(8);
+            pad.addView(numbers, beside);
+        } else {
+            pad = column();
+            pad.addView(dpad);
+            pad.addView(numbers);
+        }
         enable(pad, online);
 
         LinearLayout root = new LinearLayout(this);
         root.setPadding(dp(8), dp(8), dp(8), dp(8));
         if (landscape) {
             root.setOrientation(LinearLayout.HORIZONTAL);
-            root.addView(screen, new LinearLayout.LayoutParams(0, -1, 3));
+            root.addView(screen, new LinearLayout.LayoutParams(0, -1, 1));
             LinearLayout side = column();
             side.setPadding(dp(8), 0, 0, 0);
             side.addView(header);
             side.addView(message);
             side.addView(pad, new LinearLayout.LayoutParams(-1, 0, 1));
-            root.addView(side, new LinearLayout.LayoutParams(0, -1, 2));
+            root.addView(side, new LinearLayout.LayoutParams(0, -1, 1));
         } else {
             root.setOrientation(LinearLayout.VERTICAL);
             root.addView(header);
@@ -344,10 +365,19 @@ public class MainActivity extends Activity {
         }
     }
 
-    private LinearLayout.LayoutParams rowParams(boolean landscape) {
-        // Landscape shares the height; portrait uses fixed, large rows.
+    private LinearLayout.LayoutParams rowParams(boolean landscape, int portraitHeight) {
+        // Landscape shares the height; portrait uses fixed rows.
         return landscape ? new LinearLayout.LayoutParams(-1, 0, 1)
-                : new LinearLayout.LayoutParams(-1, dp(64));
+                : new LinearLayout.LayoutParams(-1, dp(portraitHeight));
+    }
+
+    // Shorter rows on short phones, so the TV picture keeps some room in portrait.
+    private int dpadRowHeight() {
+        return getResources().getConfiguration().screenHeightDp >= 720 ? 60 : 48;
+    }
+
+    private int numberRowHeight() {
+        return getResources().getConfiguration().screenHeightDp >= 720 ? 44 : 36;
     }
 
     private LinearLayout row(View... cells) {
@@ -360,6 +390,11 @@ public class MainActivity extends Activity {
 
     private Button key(String label, String description, String key) {
         return command(label, description, "key", "key", key);
+    }
+
+    private Button digit(int number) {
+        String value = String.valueOf(number);
+        return key(value, "Number " + number, value);
     }
 
     private Button volume(String label, String description, int delta) {

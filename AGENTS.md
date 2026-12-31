@@ -81,11 +81,22 @@ streaming domains only, optional `app` to pin the package),
 `click_text`, `click_xy` (`{x,y}` or `{nx,ny}` fractions), `swipe`,
 `click_focused`, `set_text` (`submit` optional), `type_keyboard`
 (types on the on-screen keyboard, key by key), `key`
-(`back|home|up|down|left|right|ok|play_pause`), `volume`
+(`back|home|up|down|left|right|ok|play_pause`, a digit `0`-`9`, or a digit
+string such as `1234`; see below), `volume`
 (`delta`/`level`), `media` (`play|pause|next|previous`), `wait` (`ms`),
 `wait_for_text`, plus the shortcut commands above and the built-in
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
 `resume_continue_watching` for Max.
+
+Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
+`{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is
+not KEYCODE injection: it writes into the focused editable field (pasting
+when the field is masked and already filled, which overwrites the TV's
+clipboard and normally leaves it empty) or clicks an on-screen numeric keypad
+(all of 0-9 visible), and fails when none works. The result's `via` says
+which was used; a sequence returns only the count (`digits`), never the
+digits or a focused label, so use `read_screen` if you need to check. On a
+failure, check the screen before retrying: earlier digits stay typed.
 
 Hard-won lessons:
 

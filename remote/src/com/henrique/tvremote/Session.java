@@ -55,7 +55,7 @@ final class Session implements Runnable {
 
     private final RelayClient relay;
     private final Listener listener;
-    private final LinkedBlockingQueue<Input> inputs = new LinkedBlockingQueue<>(4);
+    private final LinkedBlockingQueue<Input> inputs = new LinkedBlockingQueue<>(8);
     /** Screenshot ids whose (large) stored result still has to be overwritten. */
     private final List<String> spent = new ArrayList<>();
     private final String idPrefix = "rc-" + Long.toString(System.currentTimeMillis(), 36)
@@ -88,7 +88,9 @@ final class Session implements Runnable {
 
     /** Queues a user command. Ignored while the TV is not online, so nothing runs late. */
     void send(String label, JSONObject command) {
-        if (state == State.ONLINE && !stopped) inputs.offer(new Input(label, command));
+        if (state == State.ONLINE && !stopped && !inputs.offer(new Input(label, command))) {
+            listener.onMessage(label + ": not sent, the TV is still busy");
+        }
     }
 
     @Override
@@ -213,6 +215,8 @@ final class Session implements Runnable {
             inputs.clear();
             listener.onMessage(input.label + ": not confirmed by the TV");
         } else if (!result.optBoolean("ok")) {
+            // The rest of a number would be wrong without this digit.
+            if (input.command.optString("key").matches("[0-9]")) inputs.clear();
             listener.onMessage(input.label + " failed on the TV");
         } else {
             JSONObject data = result.optJSONObject("data");

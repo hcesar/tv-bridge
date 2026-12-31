@@ -1,6 +1,9 @@
 package com.henrique.tvbridge;
 
 import android.accessibilityservice.AccessibilityService;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -13,6 +16,7 @@ import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -25,7 +29,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -37,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.5";
+    public static final String VERSION = "1.6";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -87,7 +93,7 @@ public final class CommandExecutor {
         }
         try {
             result.put("ms", SystemClock.uptimeMillis() - started);
-            result.put("screen", screenSummary());
+            result.put("screen", screenSummary(cmd));
         } catch (Exception ignored) {}
         RemotePilot.get(context).noteCommand(
                 name + " -> " + (result.optBoolean("ok") ? "ok" : "error"));
@@ -161,16 +167,37 @@ public final class CommandExecutor {
         return data;
     }
 
-    private static JSONObject screenSummary() {
+    /**
+     * Results stay on the relay for a while and typed digits may be a PIN: after digits
+     * the summary never carries a field's text, and after a sequence no label at all.
+     */
+    private static JSONObject screenSummary(JSONObject cmd) {
         JSONObject summary = new JSONObject();
         try {
             TvAccessibilityService svc = TvAccessibilityService.instance;
             summary.put("package", svc == null ? JSONObject.NULL : svc.foregroundPackage());
             AccessibilityNodeInfo focused = svc == null ? null : svc.focusedNode();
+            String digits = typedDigits(cmd);
+            if (digits.length() > 1 || cmd.optBoolean(HIDE_LABEL)) return summary;
             summary.put("focusedLabel", focused == null ? JSONObject.NULL
-                    : TvAccessibilityService.labelOfNode(focused));
+                    : digits.isEmpty() ? TvAccessibilityService.labelOfNode(focused)
+                    : labelWithoutFieldText(focused));
         } catch (Exception ignored) {}
         return summary;
+    }
+
+    /** Set on a run_shortcut command whose steps type a digit sequence. */
+    private static final String HIDE_LABEL = "_hideFocusedLabel";
+
+    /** The digits a key command types, or "" for any other command. */
+    private static String typedDigits(JSONObject cmd) {
+        String key = "key".equals(cmd.optString("cmd")) ? cmd.optString("key", "") : "";
+        return key.matches("[0-9]+") ? key : "";
+    }
+
+    private static String labelWithoutFieldText(AccessibilityNodeInfo node) {
+        return node.isEditable() ? String.valueOf(node.getClassName())
+                : TvAccessibilityService.labelOfNode(node);
     }
 
     private static JSONObject readScreen(JSONObject cmd) throws Exception {
@@ -462,6 +489,7 @@ public final class CommandExecutor {
     private static JSONObject key(JSONObject cmd) throws Exception {
         TvAccessibilityService svc = requireService();
         String keyName = cmd.optString("key", "").toLowerCase(Locale.ROOT);
+        if (keyName.matches("[0-9]+")) return digits(svc, keyName);
         boolean ok;
         switch (keyName) {
             case "back": ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); break;
@@ -481,6 +509,213 @@ public final class CommandExecutor {
                 : TvAccessibilityService.labelOfNode(focused));
         if (!ok) throw new Exception("tecla " + keyName + " não foi aceita");
         return data;
+    }
+
+    private static final int MAX_DIGITS = 32;
+
+    /**
+     * Types one or more digits, one at a time. An AccessibilityService cannot inject
+     * KEYCODE_0..9 into another app, so each digit goes into the focused editable
+     * field or, failing that, is clicked on an on-screen numeric keypad.
+     * Errors never echo the digits (they may be a PIN).
+     */
+    private static JSONObject digits(TvAccessibilityService svc, String digits) throws Exception {
+        if (digits.length() > MAX_DIGITS) {
+            throw new Exception("too many digits (max " + MAX_DIGITS + ")");
+        }
+        boolean usedField = false;
+        boolean usedPaste = false;
+        boolean usedKeypad = false;
+        // What this command already put in the current field (masked fields cannot be read).
+        StringBuilder inField = new StringBuilder();
+        for (int i = 0; i < digits.length(); i++) {
+            char digit = digits.charAt(i);
+            if (typeIntoFocusedField(svc, digit, inField)) {
+                usedField = true;
+            } else if (pasteIntoMaskedField(svc, digit)) {
+                usedPaste = true;
+                inField.setLength(0);
+            } else if (clickKeypadDigit(svc, digit)) {
+                usedKeypad = true;
+                inField.setLength(0);
+            } else {
+                throw new Exception("could not type digit " + (i + 1) + " of " + digits.length()
+                        + " (" + i + " typed): no focused editable field accepted it and no "
+                        + "on-screen numeric keypad (all of 0-9) was found");
+            }
+            Thread.sleep(300);
+        }
+        List<String> via = new ArrayList<>();
+        if (usedField) via.add("focusedField");
+        if (usedPaste) via.add("clipboardPaste");
+        if (usedKeypad) via.add("screenKeypad");
+        JSONObject data = new JSONObject().put("ok", true).put("via", String.join("+", via));
+        // A sequence is never echoed back (see screenSummary).
+        if (digits.length() > 1) return data.put("digits", digits.length());
+        AccessibilityNodeInfo focused = svc.focusedNode();
+        return data.put("key", digits)
+                .put("focusedLabel", focused == null ? JSONObject.NULL
+                        : labelWithoutFieldText(focused));
+    }
+
+    /** Inserts the digit at the cursor of the focused field; false if nothing changed. */
+    private static boolean typeIntoFocusedField(TvAccessibilityService svc, char digit,
+                                                StringBuilder inField) throws Exception {
+        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo field = svc.focusedEditable(root);
+        if (field == null) return false;
+        String before = fieldText(field);
+        int start = field.getTextSelectionStart();
+        int end = field.getTextSelectionEnd();
+        String value;
+        int cursor;
+        if (field.isPassword()) {
+            // The text comes back masked: rewriting it is only safe if we know all of it.
+            if (before.isEmpty()) inField.setLength(0);
+            else if (before.length() != inField.length()) return false;
+            value = inField.toString() + digit;
+            cursor = value.length();
+        } else if (start >= 0 && end >= 0 && start <= before.length() && end <= before.length()) {
+            int from = Math.min(start, end);
+            value = before.substring(0, from) + digit + before.substring(Math.max(start, end));
+            cursor = from + 1;
+        } else {
+            value = before + digit;
+            cursor = value.length();
+        }
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false;
+        Thread.sleep(200);
+        // A field that is gone (e.g. the PIN was submitted) cannot be re-read.
+        if (field.refresh()) {
+            String after = fieldText(field);
+            if (field.isPassword()) {
+                if (!maskedChange(before.length(), after.length(), value.length())) return false;
+            } else if (!after.equals(value) && after.equals(before)) {
+                return false;
+            }
+            if (cursor < value.length() && after.equals(value)) {
+                Bundle selection = new Bundle();
+                selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor);
+                selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor);
+                field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection);
+            }
+        }
+        inField.setLength(0);
+        inField.append(value);
+        return true;
+    }
+
+    /**
+     * For a masked field that already holds text we do not know (e.g. the remote sends one
+     * digit per command). SET_TEXT would have to rewrite the whole value, so this pastes
+     * the digit at the cursor instead: ACTION_PASTE is the only accessibility action that
+     * inserts without the current text. The digit is on the clipboard just for the paste.
+     */
+    private static boolean pasteIntoMaskedField(TvAccessibilityService svc, char digit)
+            throws Exception {
+        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo field = svc.focusedEditable(root);
+        if (field == null || !field.isPassword() || fieldText(field).isEmpty()) return false;
+
+        ClipboardManager clipboard = onMain(svc,
+                () -> (ClipboardManager) svc.getSystemService(Context.CLIPBOARD_SERVICE));
+        // Android 10+ hides the clipboard from background apps: this is usually null.
+        ClipData previous = onMain(svc, clipboard::getPrimaryClip);
+        ClipData clip = ClipData.newPlainText("", String.valueOf(digit));
+        if (Build.VERSION.SDK_INT >= 33) {
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+            clip.getDescription().setExtras(extras);
+        }
+        try {
+            onMain(svc, () -> { clipboard.setPrimaryClip(clip); return null; });
+            // Text fields only offer ACTION_PASTE once the clipboard has something.
+            if (!field.refresh() || !field.getActionList()
+                    .contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE)) {
+                return false;
+            }
+            int length = fieldText(field).length();
+            int selected = Math.abs(field.getTextSelectionEnd() - field.getTextSelectionStart());
+            if (!field.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return false;
+            Thread.sleep(300);
+            // A field that is gone (e.g. the PIN was submitted) cannot be re-read.
+            return !field.refresh()
+                    || maskedChange(length, fieldText(field).length(), length - selected + 1);
+        } finally {
+            onMain(svc, () -> {
+                if (previous != null) clipboard.setPrimaryClip(previous);
+                else clipboard.clearPrimaryClip();
+                return null;
+            });
+        }
+    }
+
+    /**
+     * True when a masked field reached the expected length, false when it did not move (the
+     * next route may be tried). Anything else must not be retried: it could type twice.
+     */
+    private static boolean maskedChange(int before, int after, int expected) throws Exception {
+        if (after == expected) return true;
+        if (after == before) return false;
+        throw new Exception("the masked field changed unexpectedly; check the screen before retrying");
+    }
+
+    /** ClipboardManager is used from the main thread. */
+    private static <T> T onMain(TvAccessibilityService svc, Callable<T> task) throws Exception {
+        FutureTask<T> future = new FutureTask<>(task);
+        svc.postToMain(future);
+        return future.get(5, TimeUnit.SECONDS);
+    }
+
+    private static String fieldText(AccessibilityNodeInfo field) {
+        CharSequence text = field.getText();
+        return text == null || field.isShowingHintText() ? "" : text.toString();
+    }
+
+    /**
+     * Clicks the digit on a numeric keypad. A window only counts as having one when all
+     * ten digits are visible as separate clickable/focusable keys, so that a lone "1"
+     * (episode, rank, profile) is never clicked by mistake.
+     */
+    private static boolean clickKeypadDigit(TvAccessibilityService svc, char digit) {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        AccessibilityNodeInfo active = svc.getRootInActiveWindow();
+        if (active != null) roots.add(active);
+        for (android.view.accessibility.AccessibilityWindowInfo w : svc.windowsPublic()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root != null && !root.equals(active)) roots.add(root);
+        }
+        for (AccessibilityNodeInfo root : roots) {
+            List<AccessibilityNodeInfo> all = new ArrayList<>();
+            svc.collectPublic(root, all);
+            Map<Character, AccessibilityNodeInfo> keys = new java.util.HashMap<>();
+            for (AccessibilityNodeInfo node : all) {
+                if (node.isEditable() || !node.isVisibleToUser()) continue;
+                for (String part : svc.nodeLabelNormPublic(node).split("\\|")) {
+                    String label = part.trim();
+                    if (!label.matches("[0-9]")) continue;
+                    AccessibilityNodeInfo target = keyTarget(node);
+                    if (target != null) keys.putIfAbsent(label.charAt(0), target);
+                }
+            }
+            if (keys.size() == 10) {
+                // ACTION_CLICK only: a tap gesture "succeeds" even when a TV app ignores it.
+                return keys.get(digit).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+        }
+        return false;
+    }
+
+    /** The node itself or a close ancestor that acts as the key. */
+    private static AccessibilityNodeInfo keyTarget(AccessibilityNodeInfo node) {
+        for (int level = 0; node != null && level < 3; level++, node = node.getParent()) {
+            if (node.isClickable() || node.isFocusable()) return node;
+        }
+        return null;
     }
 
     /** D-pad de verdade via ação global (Android 13+); antes, busca de foco direcional. */
@@ -722,6 +957,7 @@ public final class CommandExecutor {
         for (int i = 0; i < steps.length(); i++) {
             JSONObject step = steps.getJSONObject(i);
             if (!step.has("id")) step.put("id", name + "-" + (i + 1));
+            if (typedDigits(step).length() > 1) cmd.put(HIDE_LABEL, true);
             JSONObject result = executeOne(context, step, depth + 1);
             stepResults.put(result);
             if (!result.optBoolean("ok")) {

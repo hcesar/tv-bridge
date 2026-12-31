@@ -27,7 +27,7 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
   (allowlisted streaming apps), `open_url` (allowlisted streaming
   domains), `click_text`, `click_xy`, `type_keyboard`, `key`
-  (back/home/D-pad/ok/play-pause), `volume`, `media`, `wait`,
+  (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
   `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
   and press play", replayable with one command.
@@ -39,6 +39,41 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 
 The pilot protocol is documented in the relay source
 (`relay/src/worker.js`) and `pilot.py` is a small reference client.
+
+### `key`: navigation and number keys
+
+`{"cmd":"key","key":"<name>"}` accepts `back`, `home`, `up`, `down`,
+`left`, `right`, `ok`, `play_pause`, a digit (`"0"` to `"9"`) or a string
+of up to 32 digits typed in order, for a channel number, PIN or search:
+`{"cmd":"key","key":"1234"}`.
+
+The result carries `via`: `focusedField`, `clipboardPaste`,
+`screenKeypad`, or several joined with `+`. A single digit also returns
+`key` and `focusedLabel` (only the class name if an editable field is
+focused). A sequence returns `digits` (how many were typed) instead: it
+is never echoed, and neither `data` nor `screen` carries a focused label,
+because results stay on the relay for a while.
+
+Digits are **not** real remote key presses: an accessibility service cannot
+inject `KEYCODE_0`..`KEYCODE_9` into another app. Each digit is either
+
+1. inserted at the cursor of the focused editable field,
+2. pasted, if that field is masked (password/PIN) and already has text
+   that cannot be read back (e.g. one digit per command), or
+3. clicked on an on-screen numeric keypad, recognised only when all ten
+   digits are visible as separate keys that accept an accessibility click.
+
+Otherwise the command fails. Earlier digits of a sequence stay typed; the
+error says how many. So a video player that only listens to the remote's
+number buttons (live TV channel change with nothing on screen) cannot be
+driven this way.
+
+**Clipboard.** The paste route puts that one digit on the TV's clipboard
+(marked sensitive on Android 13+), pastes it and checks that the masked
+length grew. Afterwards the previous clip is restored if TV Bridge can
+read it; Android 10+ normally hides it from background apps, so in
+practice **the clipboard is left empty** and what was there is lost. It
+needs a field that offers the paste action; otherwise the keypad is tried.
 
 ## Requirements
 
