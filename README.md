@@ -40,12 +40,6 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 The pilot protocol is documented in the relay source
 (`relay/src/worker.js`) and `pilot.py` is a small reference client.
 
-## Phone remote
-
-`remote/` is an Android phone app that shows the TV screen and navigates it
-by hand (D-pad, Back, Home, volume, tap to click), using the same pairing
-link. See [remote/README.md](remote/README.md) to connect and build it.
-
 ## Requirements
 
 - Android TV / Google TV device on **Android 11 (API 30) or newer**
@@ -116,14 +110,19 @@ falls back to a local toolchain under `~/workspace/tools/android`.
 
 ## Releases (CI)
 
-Pushing a tag like `v1.0.0` (or running the *Release* workflow manually
-with a tag) builds the APK on GitHub Actions and publishes it as a
-GitHub Release asset.
+Every push to `main` that touches `app/**` or `tools/**` builds the APK
+on GitHub Actions and publishes it as a GitHub Release automatically.
+The tag comes from `--version-name` in `app/build.sh` (`1.3` becomes
+`v1.3.0`); if that release already exists, its APK asset is replaced.
+Bump the version in `app/build.sh` for a new release. The *Release*
+workflow can also be run manually with an explicit tag.
 
-Signing: if the repository secret `KEYSTORE_PASSPHRASE` is set (base64 of
-the keystore, password `android`, alias `debug`), releases are signed
-with that key and can update each other. Without it, CI generates a
-throwaway debug key per run and each release must be installed fresh.
+Signing: the keystore is stored encrypted in `ci/keystore.enc.b64`
+(AES-256, PBKDF2) and the repository secret `KEYSTORE_PASSPHRASE`
+decrypts it in CI, so releases are signed with the same key
+(password `android`, alias `debug`) and can update each other. Without
+the secret, CI generates a throwaway debug key per run and each release
+must be installed fresh.
 
 ## Relay
 
