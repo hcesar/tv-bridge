@@ -114,7 +114,7 @@ Pushing a tag like `v1.0.0` (or running the *Release* workflow manually
 with a tag) builds the APK on GitHub Actions and publishes it as a
 GitHub Release asset.
 
-Signing: if the repository secret `KEYSTORE_BASE64` is set (base64 of
+Signing: if the repository secret `KEYSTORE_PASSPHRASE` is set (base64 of
 the keystore, password `android`, alias `debug`), releases are signed
 with that key and can update each other. Without it, CI generates a
 throwaway debug key per run and each release must be installed fresh.
