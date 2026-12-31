@@ -91,9 +91,10 @@ no caller text reaches the shell, and the relay has no access to a shell.
 - Accents become the base letter (`normalized`), other characters are skipped
   (`skipped`, `skippedCount`). This applies even with a focused field: send
   `"keyEvents": false` to keep accents there.
-- Old content (`append: false`): end of line, then one delete per character of the
-  readable field, or 40 blind deletes (`cleared: "blindBackspace"`). A longer old
-  search stays partly, and an app may treat delete on an empty search as *back*.
+- To clear a readable, nonempty field, move to the end so text after the
+  cursor is removed too, then send one Android DEL (67) per Unicode code point
+  (up to 200). Never send BACK. Without a readable field, skip MOVE_END
+  because it may navigate away.
 - Up to 16 characters go in one `input` call, on one connection.
 - With no readable field the result is `ok: true, verified: false`: the events
   were injected, but **the app may ignore them or they may go somewhere else**.
@@ -109,10 +110,21 @@ no caller text reaches the shell, and the relay has no access to a shell.
 
 - `text`: 1 to 200 characters, not only spaces. Line breaks and tabs become one
   space (they never submit); curly quotes, long dashes and `…` become ASCII.
-- `append` (default `false`): by default the old content is **replaced**. On a
-  keyboard this uses its clear key, or backspace (key events: see above). If the old text cannot be
-  read, backspace is pressed 40 times (`cleared: "blindBackspace"`), so a longer
-  old search is not fully removed.
+- `clear` (optional boolean, 1.13+) controls both key events and the on-screen keyboard.
+  - Omitted: clear only readable, nonempty fields. An empty field reports
+    `cleared: "alreadyEmpty"`. An unreadable field reports
+    `cleared: "skippedUnreadable"` and typing starts at the current cursor.
+    Old searches may now remain in the field.
+  - `true`: restore blind clearing for unreadable fields. Up to 40 backspaces
+    (`blindBackspace`) may leave part of a longer search. **An app may exit
+    search on a delete in an empty field.**
+  - `false`: preserve existing text on all routes, including direct field entry.
+- `append: true` overrides even `clear: true`. Like `clear: false`, it skips
+  clearing and omits `cleared`. The default for `append` is `false`.
+- `cleared: "backspace"` means a counted deletion (up to 200). The on-screen
+  keyboard prefers its clear key (`clearKey`) when clearing is requested.
+  If deletion fails, it reports `none` or `partial`. Direct field entry
+  (`setText`) omits `cleared`.
 - `submit` (default `false`): presses the field's IME enter or the keyboard's
   enter/done key; `submitted` says whether something accepted it.
 

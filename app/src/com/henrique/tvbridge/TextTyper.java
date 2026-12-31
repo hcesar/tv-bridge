@@ -101,7 +101,10 @@ final class TextTyper {
     /** Why the key event route was not used; null when it was not even tried. */
     private String noKeys;
 
-    private TextTyper(Screen screen) {
+    private final boolean allowBlindClear;
+
+    private TextTyper(Screen screen, boolean allowBlindClear) {
+        this.allowBlindClear = allowBlindClear;
         this.screen = screen;
     }
 
@@ -128,9 +131,11 @@ final class TextTyper {
     }
 
     static Map<String, Object> type(Screen screen, String raw, boolean submit, boolean append,
-                                    boolean keyEvents) throws Exception {
+                                    boolean keyEvents, Boolean clear) throws Exception {
         String text = clean(raw);
-        TextTyper typer = new TextTyper(screen);
+        // Preserve old text on every route, including setText fallback and keyboard retries.
+        append = append || Boolean.FALSE.equals(clear);
+        TextTyper typer = new TextTyper(screen, Boolean.TRUE.equals(clear));
         if (keyEvents) {
             Map<String, Object> done = typer.byKeys(text, submit, append);
             if (done != null) return done;
@@ -220,8 +225,9 @@ final class TextTyper {
             }
             if (field != null && !field.refresh()) field = null;
             String cleared = null;
-            if (append) keys.press(false, KeyMap.MOVE_END);
-            else cleared = clearByKeys(keys, field);
+            if (append) {
+                if (field != null) keys.press(false, KeyMap.MOVE_END);
+            } else cleared = clearByKeys(keys, field);
             if (field != null && cleared != null) {
                 screen.sleep(KEY_DELAY_MS);
                 if (!field.refresh()) field = null;
@@ -283,13 +289,20 @@ final class TextTyper {
         }
     }
 
-    /** Deletes the old content from the end; returns how. */
+    private int backspaces(Field field) {
+        if (field == null) return allowBlindClear ? BLIND_BACKSPACES : 0;
+        String old = field.text();
+        return Math.min(MAX_LENGTH, old.codePointCount(0, old.length()));
+    }
+
     private String clearByKeys(Keys keys, Field field) throws KeyFailure {
-        if (field != null && field.text().isEmpty()) return "alreadyEmpty";
-        int count = field == null ? BLIND_BACKSPACES : Math.min(MAX_LENGTH, field.text().length());
-        int[] codes = new int[count + 1];
-        codes[0] = KeyMap.MOVE_END;
-        java.util.Arrays.fill(codes, 1, codes.length, KeyMap.DEL);
+        int count = backspaces(field);
+        if (count == 0) return field == null ? "skippedUnreadable" : "alreadyEmpty";
+        // Start at the end to remove text on both sides of the cursor. Without a
+        // readable field MOVE_END may navigate instead, even on a forced clear.
+        int[] codes = new int[field == null ? count : count + 1];
+        java.util.Arrays.fill(codes, KeyMap.DEL);
+        if (field != null) codes[0] = KeyMap.MOVE_END;
         keys.press(false, codes);
         return field == null ? "blindBackspace" : "backspace";
     }
@@ -504,13 +517,13 @@ final class TextTyper {
         Keyboard keyboard = screen.keyboard();
         if (keyboard == null) return "none";
         boolean readable = echo != null && echo.refresh();
-        if (readable && echo.text().isEmpty()) return "alreadyEmpty";
+        int presses = backspaces(readable ? echo : null);
+        if (presses == 0) return readable ? "alreadyEmpty" : "skippedUnreadable";
         String clearKey = namedKey(keyboard.labels(), CLEAR);
         if (clearKey != null && keyboard.press(clearKey)) {
             screen.sleep(SETTLE_MS);
             return "clearKey";
         }
-        int presses = readable ? Math.min(MAX_LENGTH, echo.text().length()) : BLIND_BACKSPACES;
         for (int i = 0; i < presses; i++) {
             keyboard = screen.keyboard();
             String delete = keyboard == null ? null : namedKey(keyboard.labels(), DELETE);

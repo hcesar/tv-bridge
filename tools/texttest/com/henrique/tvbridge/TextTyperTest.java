@@ -35,6 +35,7 @@ public class TextTyperTest {
         final StringBuilder clicked = new StringBuilder();
         int presses;
         int deletes;
+        int moves;
         boolean entered;
         boolean closed;
         private String app = "prime";
@@ -61,6 +62,7 @@ public class TextTyperTest {
         }
 
         private void key(int code, boolean shift) {
+            if (code == KeyMap.MOVE_END) moves++;
             if (code == KeyMap.UNKNOWN || code == KeyMap.MOVE_END) return;
             if (code == KeyMap.ENTER) {
                 entered = true;
@@ -103,6 +105,7 @@ public class TextTyperTest {
             Set<String> labels = new LinkedHashSet<>();
             for (char c = 'a'; c <= 'z'; c++) labels.add("" + c);
             labels.add("space");
+            labels.add("backspace");
             return new TextTyper.Keyboard() {
                 @Override
                 public Set<String> labels() {
@@ -111,6 +114,10 @@ public class TextTyperTest {
 
                 @Override
                 public boolean press(String label) {
+                    if (label.equals("backspace")) {
+                        key(KeyMap.DEL, false);
+                        return true;
+                    }
                     String c = label.equals("space") ? " " : label;
                     clicked.append(c);
                     if (field != null) field.value += c;
@@ -171,7 +178,7 @@ public class TextTyperTest {
     private static final String PHRASE = "todo mundo odeia o chris";
 
     private static Map<String, Object> type(Tv tv, String text) throws Exception {
-        return TextTyper.type(tv, text, false, false, true);
+        return TextTyper.type(tv, text, false, false, true, null);
     }
 
     private static String error(Tv tv, String text) {
@@ -194,6 +201,7 @@ public class TextTyperTest {
         mapping();
         emptyTree();
         fields();
+        keyboardClearing();
         fallbacks();
         midway();
         System.out.println("TextTyperTest: " + checks + " checks passed");
@@ -212,12 +220,18 @@ public class TextTyperTest {
         Map<String, Object> data = type(tv, PHRASE);
         check(data.get("via").equals("keyEvents") && data.get("typed").equals(PHRASE), "typed");
         check(data.get("chars").equals(24) && data.get("verified").equals(false), "unverified");
-        check(data.get("cleared").equals("blindBackspace") && tv.deletes == 40, "blind clear");
+        check(data.get("cleared").equals("skippedUnreadable") && tv.deletes == 0
+                && tv.moves == 0, "no blind clear");
         check(tv.blind.toString().equals(PHRASE) && tv.closed, "keys arrived");
-        check(tv.presses == 4, "probe, clear and two grouped calls, got " + tv.presses);
+        check(tv.presses == 3, "probe and two grouped calls, got " + tv.presses);
 
         tv = new Tv();
-        data = TextTyper.type(tv, "chris", true, true, true);
+        data = TextTyper.type(tv, "chris", false, false, true, true);
+        check(data.get("cleared").equals("blindBackspace") && tv.deletes == 40
+                && tv.moves == 0 && data.get("verified").equals(false), "forced blind clear");
+
+        tv = new Tv();
+        data = TextTyper.type(tv, "chris", true, true, true, true);
         check(tv.deletes == 0 && !data.containsKey("cleared"), "append does not clear");
         check(tv.entered && data.get("submitted").equals(true), "enter");
 
@@ -245,12 +259,27 @@ public class TextTyperTest {
         Tv tv = focused("old");
         Map<String, Object> data = type(tv, PHRASE);
         check(data.get("via").equals("keyEvents") && data.get("verified").equals(true), "verified");
-        check(data.get("cleared").equals("backspace") && tv.deletes == 3, "exact clear");
+        check(data.get("cleared").equals("backspace") && tv.deletes == 3 && tv.moves == 1, "exact clear");
         check(tv.field.value.equals(PHRASE) && tv.field.sets == 0, "keys before setText");
 
         tv = focused("abc");
-        data = TextTyper.type(tv, "def", false, true, true);
+        data = TextTyper.type(tv, "def", false, true, true, null);
         check(tv.field.value.equals("abcdef") && data.get("verified").equals(true), "append");
+
+        tv = focused("");
+        data = type(tv, "abc");
+        check(tv.deletes == 0 && data.get("cleared").equals("alreadyEmpty"), "empty");
+
+        tv = focused("x".repeat(210));
+        type(tv, "abc");
+        check(tv.deletes == TextTyper.MAX_LENGTH, "bounded clear");
+
+        for (boolean keys : new boolean[]{true, false}) {
+            tv = focused("abc");
+            data = TextTyper.type(tv, "def", false, false, keys, false);
+            check(tv.deletes == 0 && tv.field.value.equals("abcdef")
+                    && data.get("verified").equals(true), "clear false");
+        }
 
         tv = focused("");
         tv.fieldIgnoresKeys = true;
@@ -267,6 +296,26 @@ public class TextTyperTest {
         data = type(tv, "segredo1");
         check(data.get("via").equals("keyEvents") && data.get("verified").equals(true)
                 && !data.containsKey("typed"), "plain password is only counted");
+    }
+
+    private static void keyboardClearing() throws Exception {
+        Tv tv = new Tv();
+        tv.keyboard = true;
+        tv.adb = false;
+        Map<String, Object> data = type(tv, "abc");
+        check(tv.deletes == 0 && data.get("cleared").equals("skippedUnreadable")
+                && data.get("verified").equals(false), "keyboard skips unreadable");
+        data = TextTyper.type(tv, "abc", false, false, false, true);
+        check(tv.deletes == 40 && data.get("cleared").equals("blindBackspace"), "keyboard forced");
+
+        tv = new Tv();
+        tv.keyboard = true;
+        tv.field = new FakeField("old");
+        data = TextTyper.type(tv, "abc", false, false, false, null);
+        check(tv.deletes == 3 && data.get("verified").equals(true), "keyboard exact");
+        data = TextTyper.type(tv, "def", false, false, false, false);
+        check(tv.deletes == 3 && tv.field.value.equals("abcdef")
+                && data.get("verified").equals(true), "keyboard preserves text");
     }
 
     private static void fallbacks() throws Exception {
@@ -300,7 +349,7 @@ public class TextTyperTest {
         }
 
         tv = focused("");
-        data = TextTyper.type(tv, "chris", false, false, false);
+        data = TextTyper.type(tv, "chris", false, false, false, null);
         check(data.get("via").equals("setText") && !tv.calls.contains("keys"), "keyEvents:false");
     }
 
@@ -313,7 +362,7 @@ public class TextTyperTest {
         check(tv.field.sets == 0 && tv.clicked.length() == 0 && tv.closed, "not typed twice");
 
         tv = new Tv();
-        tv.failAt = 3; // The blind clear, then the first group, which may have run.
+        tv.failAt = 2; // Probe, then the first group, which may have run.
         message = error(tv, PHRASE);
         check(message.contains("at least 0 of 24") && !message.contains("todo"), message);
 
