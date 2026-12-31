@@ -30,7 +30,8 @@ import java.security.spec.X509EncodedKeySpec;
 
 /**
  * Minimal ADB client for classic "network debugging" (plain TCP, RSA key
- * authentication). It is NOT a shell: it only runs the two fixed commands below.
+ * authentication). It is NOT a shell: it only runs the two fixed permission commands
+ * below and {@code input} with key codes from a closed list (see {@link #keyCommand}).
  *
  * Wireless debugging (TLS + pairing code) is not implemented; a daemon that
  * asks for TLS is reported as {@link Reason#TLS_REQUIRED}.
@@ -50,10 +51,17 @@ final class AdbClient {
 
     static final class AdbException extends IOException {
         final Reason reason;
+        /** True only when it is certain that the command did nothing on the device. */
+        final boolean notRun;
 
         AdbException(Reason reason, String message) {
+            this(reason, message, false);
+        }
+
+        AdbException(Reason reason, String message, boolean notRun) {
             super(message);
             this.reason = reason;
+            this.notRun = notRun;
         }
     }
 
@@ -73,6 +81,88 @@ final class AdbClient {
         }
         return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
                 || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+    }
+
+    // ---------- key events ----------
+
+    private static final int SHIFT_LEFT = 59;
+    /** Most key events in one {@code input} call: enough to clear a 200 character field. */
+    static final int MAX_KEYS = 201;
+
+    /**
+     * The closed list: unknown (does nothing, used as a probe), 0-9, *, #, a-z, comma,
+     * period, space, enter, delete, - = ; ' / @ +, and move-to-end.
+     */
+    static boolean allowedKey(int code) {
+        return code == 0 || (code >= 7 && code <= 18) || (code >= 29 && code <= 56)
+                || code == 62 || code == 66 || code == 67 || code == 69 || code == 70
+                || (code >= 74 && code <= 77) || code == 81 || code == 123;
+    }
+
+    /**
+     * The only way a key command is built: decimal integers from the closed list, so no
+     * text of any caller can reach the shell. With shift, exactly one key (Android 12+).
+     */
+    static String keyCommand(boolean shift, int... codes) {
+        if (codes.length == 0 || codes.length > MAX_KEYS || (shift && codes.length != 1)) {
+            throw new IllegalArgumentException("bad number of keys");
+        }
+        StringBuilder command = new StringBuilder(
+                shift ? "input keycombination " + SHIFT_LEFT : "input keyevent");
+        for (int code : codes) {
+            if (!allowedKey(code)) throw new IllegalArgumentException("key not allowed");
+            command.append(' ').append(code);
+        }
+        return command.toString();
+    }
+
+    /** Opens one authorized connection to send keys through; never shows a dialog. */
+    Keys openKeys() throws IOException, GeneralSecurityException {
+        return new Keys(connect(null));
+    }
+
+    final class Keys implements AutoCloseable {
+        private final Connection connection;
+        private int stream = 1;
+
+        private Keys(Connection connection) {
+            this.connection = connection;
+        }
+
+        /** Key events in order, in a single command. Error messages never name the keys. */
+        void press(boolean shift, int... codes) throws AdbException {
+            String command = keyCommand(shift, codes) + "; echo " + EXIT_MARK + "$?";
+            String output;
+            try {
+                output = connection.shell(command, stream++);
+            } catch (AdbException e) {
+                throw e;
+            } catch (IOException e) {
+                throw new AdbException(Reason.PROTOCOL, "the connection to the TV was lost");
+            }
+            int mark = output.lastIndexOf(EXIT_MARK);
+            if (mark < 0) throw new AdbException(Reason.PROTOCOL, "the TV did not confirm the keys");
+            String said = output.substring(0, mark).toLowerCase(java.util.Locale.ROOT);
+            boolean complained = said.contains("error") || said.contains("exception")
+                    || said.contains("unknown command") || said.contains("usage:")
+                    || said.contains("not found");
+            if (complained || !output.substring(mark + EXIT_MARK.length()).trim().equals("0")) {
+                // Both are refused before any event is injected.
+                boolean refused = said.contains("unknown command")
+                        || said.contains("securityexception");
+                throw new AdbException(Reason.COMMAND_FAILED, "the TV refused the key events",
+                        refused);
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                connection.close();
+            } catch (IOException ignored) {
+                // Nothing left to send.
+            }
+        }
     }
 
     // ---------- wire format ----------
@@ -361,9 +451,12 @@ final class AdbClient {
 
         /** Runs both fixed commands and returns their output, read until CLSE. */
         String allowRestrictedSettings() throws IOException {
-            String command = ALLOW_COMMAND + "; first=$?; " + GRANT_COMMAND
-                    + "; echo " + EXIT_MARK + "$first:$?";
-            final int local = 1;
+            return shell(ALLOW_COMMAND + "; first=$?; " + GRANT_COMMAND
+                    + "; echo " + EXIT_MARK + "$first:$?", 1);
+        }
+
+        /** Private: callers only pass the fixed commands and keyCommand output. */
+        private String shell(String command, int local) throws IOException {
             socket.setSoTimeout(replyTimeoutMs);
             long deadline = System.currentTimeMillis() + 3L * replyTimeoutMs;
             send(OPEN, local, 0, ("shell:" + command + "\0").getBytes(StandardCharsets.UTF_8));
@@ -381,7 +474,7 @@ final class AdbClient {
                     } else if (m.command == CLSE) {
                         if (!opened) {
                             throw new AdbException(Reason.COMMAND_FAILED,
-                                    "the TV would not open a shell");
+                                    "the TV would not open a shell", true);
                         }
                         send(CLSE, local, m.arg0, new byte[0]);
                         return new String(output.toByteArray(), StandardCharsets.UTF_8);

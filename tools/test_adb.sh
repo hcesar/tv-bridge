@@ -29,3 +29,6 @@ if [ -n "$ADB" ]; then
   cmp "$OUT/keys/adb.pub" "$OUT/keys/android.pub"
   echo "public key matches 'adb pubkey' byte for byte"
 fi
+
+# type_text and the key mapping (also no device needed); here so CI runs them.
+bash tools/test_text.sh

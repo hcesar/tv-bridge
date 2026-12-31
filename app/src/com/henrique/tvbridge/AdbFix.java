@@ -68,6 +68,23 @@ final class AdbFix {
                 AdbClient.loadOrCreateKey(new File(c.getFilesDir(), "adbkey")), KEY_NAME);
     }
 
+    /** A connection for key events. Only after pairing, so no dialog can appear. */
+    static AdbClient.Keys openKeys(Context c) throws TextTyper.KeyFailure {
+        if (!isPaired(c)) {
+            throw new TextTyper.KeyFailure("ADB is not paired (TV Bridge > Set up ADB auto-fix)",
+                    true);
+        }
+        try {
+            AdbClient adb = client(c);
+            adb.connectTimeoutMs = 1500;
+            return adb.openKeys();
+        } catch (AdbClient.AdbException e) {
+            throw new TextTyper.KeyFailure(e.getMessage(), true);
+        } catch (IOException | GeneralSecurityException e) {
+            throw new TextTyper.KeyFailure("ADB connection error", true);
+        }
+    }
+
     /** Non-blocking; safe to call often. Does nothing while accessibility is on. */
     static void kick(Context context) {
         kick(context, () -> { });

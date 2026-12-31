@@ -37,6 +37,8 @@ public class AdbClientTest {
         keys(dir, key);
         lan();
         fakeDaemon(key);
+        keyCommands();
+        keySession(key);
         System.out.println("AdbClientTest: " + checks + " checks passed");
     }
 
@@ -138,6 +140,97 @@ public class AdbClientTest {
                 "192.168.1", "192.168.1.256", "tv.example.com", "192.168.1.2:5555"}) {
             check(!AdbClient.isLanAddress(no), String.valueOf(no));
         }
+    }
+
+    // ---------- key events ----------
+
+    private static void keyCommands() {
+        check(AdbClient.keyCommand(false, 29, 62, 7).equals("input keyevent 29 62 7"), "keyevent");
+        check(AdbClient.keyCommand(true, 29).equals("input keycombination 59 29"), "shift");
+        for (int code = -5; code < 400; code++) {
+            if (AdbClient.allowedKey(code)) continue;
+            try {
+                AdbClient.keyCommand(false, code);
+                check(false, "key " + code + " allowed");
+            } catch (IllegalArgumentException expected) {
+                checks++;
+            }
+        }
+        // Power, home, volume and the like are not in the list.
+        for (int code : new int[] {3, 4, 24, 25, 26, 82, 85, 187, 223}) {
+            check(!AdbClient.allowedKey(code), "device key " + code);
+        }
+        int[][] bad = {{}, new int[AdbClient.MAX_KEYS + 1]};
+        for (int[] codes : bad) {
+            try {
+                AdbClient.keyCommand(false, codes);
+                check(false, "bad length accepted");
+            } catch (IllegalArgumentException expected) {
+                checks++;
+            }
+        }
+        try {
+            AdbClient.keyCommand(true, 29, 30);
+            check(false, "two shifted keys");
+        } catch (IllegalArgumentException expected) {
+            checks++;
+        }
+    }
+
+    /** Several commands on one connection, then each way a command can fail. */
+    private static void keySession(KeyPair key) throws Exception {
+        String[] answers = {"tvbridge-exit:0\n", "tvbridge-exit:0\n",
+                "Error: Unknown command: keycombination\ntvbridge-exit:0\n",
+                "java.lang.SecurityException: INJECT_EVENTS\ntvbridge-exit:255\n",
+                "tvbridge-exit:1\n", null};
+        List<String> opened = new ArrayList<>();
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread t = new Thread(() -> {
+                try (Socket s = server.accept()) {
+                    DataInputStream in = new DataInputStream(s.getInputStream());
+                    AdbClient.read(in);
+                    send(s, AdbClient.CNXN, AdbClient.VERSION, 4096, "device::".getBytes());
+                    for (String answer : answers) {
+                        AdbClient.Message open = AdbClient.read(in);
+                        while (open.command != AdbClient.OPEN) open = AdbClient.read(in);
+                        opened.add(new String(open.data, 0, open.data.length - 1));
+                        if (answer == null) return; // Hangs up mid command.
+                        send(s, AdbClient.OKAY, 42, open.arg0, new byte[0]);
+                        send(s, AdbClient.WRTE, 42, open.arg0, answer.getBytes());
+                        AdbClient.read(in);
+                        send(s, AdbClient.CLSE, 42, open.arg0, new byte[0]);
+                    }
+                } catch (Exception ignored) {
+                    // The client hanging up ends the script.
+                }
+            });
+            t.start();
+            AdbClient adb = new AdbClient("127.0.0.1", server.getLocalPort(), key, "t@t");
+            adb.replyTimeoutMs = 1000;
+            try (AdbClient.Keys keys = adb.openKeys()) {
+                keys.press(false, 29, 30);
+                keys.press(true, 31);
+                check(fails(keys).notRun, "unknown command did not run");
+                check(fails(keys).notRun, "refused injection did not run");
+                check(!fails(keys).notRun, "other failures may have typed");
+                check(!fails(keys).notRun, "a lost connection may have typed");
+            }
+            t.join(3000);
+        }
+        check(opened.size() == 6 && opened.get(0).equals(
+                "shell:input keyevent 29 30; echo tvbridge-exit:$?")
+                && opened.get(1).equals(
+                "shell:input keycombination 59 31; echo tvbridge-exit:$?"), "streams " + opened);
+    }
+
+    private static AdbClient.AdbException fails(AdbClient.Keys keys) {
+        try {
+            keys.press(false, 29);
+        } catch (AdbClient.AdbException e) {
+            check(!e.getMessage().contains("29"), "error does not name keys");
+            return e;
+        }
+        throw new AssertionError("the key command did not fail");
     }
 
     // ---------- fake daemon ----------

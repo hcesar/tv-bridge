@@ -10,8 +10,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The type_text command: puts a whole text on the TV by whatever the screen offers,
- * in this order: focused text field, on-screen keyboard, the only (unfocused) text field.
+ * The type_text command: puts a whole text on the TV by whatever works, in this order:
+ * real key events (paired ADB), focused text field, on-screen keyboard, the only
+ * (unfocused) text field.
  *
  * No Android classes here: CommandExecutor adapts the accessibility tree to {@link Screen}.
  * Error messages never carry the text (it may be a password).
@@ -23,6 +24,8 @@ final class TextTyper {
     private static final long SETTLE_MS = 600;
     /** Backspaces pressed when the old search text cannot be read. */
     private static final int BLIND_BACKSPACES = 40;
+    /** Characters sent per `input` call; the foreground app is checked between calls. */
+    private static final int KEY_CHUNK = 16;
 
     interface Field {
         boolean password();
@@ -43,7 +46,26 @@ final class TextTyper {
         boolean press(String label);
     }
 
+    /** Key events as a physical keyboard would send them. */
+    interface Keys extends AutoCloseable {
+        void press(boolean shift, int... codes) throws KeyFailure;
+        @Override
+        void close();
+    }
+
+    static final class KeyFailure extends Exception {
+        /** True only when it is certain that none of the keys of the call arrived. */
+        final boolean notRun;
+
+        KeyFailure(String message, boolean notRun) {
+            super(message);
+            this.notRun = notRun;
+        }
+    }
+
     interface Screen {
+        /** Throws, with the reason, when key events are not available. */
+        Keys keys() throws KeyFailure;
         String foregroundPackage();
         Field focusedField();
         /** The single visible text field, focused or not; null if none or several. */
@@ -76,6 +98,8 @@ final class TextTyper {
     }
 
     private final Screen screen;
+    /** Why the key event route was not used; null when it was not even tried. */
+    private String noKeys;
 
     private TextTyper(Screen screen) {
         this.screen = screen;
@@ -103,10 +127,17 @@ final class TextTyper {
         return text;
     }
 
-    static Map<String, Object> type(Screen screen, String raw, boolean submit, boolean append)
-            throws Exception {
+    static Map<String, Object> type(Screen screen, String raw, boolean submit, boolean append,
+                                    boolean keyEvents) throws Exception {
         String text = clean(raw);
-        return new TextTyper(screen).run(text, submit, append);
+        TextTyper typer = new TextTyper(screen);
+        if (keyEvents) {
+            Map<String, Object> done = typer.byKeys(text, submit, append);
+            if (done != null) return done;
+        }
+        Map<String, Object> done = typer.run(text, submit, append);
+        if (typer.noKeys != null) done.put("keyEventsUnavailable", typer.noKeys);
+        return done;
     }
 
     private Map<String, Object> run(String text, boolean submit, boolean append) throws Exception {
@@ -130,7 +161,213 @@ final class TextTyper {
         throw new Exception("type_text: nothing was typed: "
                 + (refused ? "the text field did not accept the text and there is"
                 : "there is no text field and")
-                + " no on-screen keyboard. Open the app's search or select the field first.");
+                + " no on-screen keyboard. Open the app's search or select the field first."
+                + (noKeys == null ? "" : " Key events were not available: " + noKeys + "."));
+    }
+
+    // ---------- key events ----------
+
+    /** One character as a key. */
+    private static final class Planned {
+        final int original;
+        final int used;
+        final KeyMap.Stroke stroke;
+
+        Planned(int original, int used, KeyMap.Stroke stroke) {
+            this.original = original;
+            this.used = used;
+            this.stroke = stroke;
+        }
+    }
+
+    /** Null when nothing was typed this way, so the other routes may be tried. */
+    private Map<String, Object> byKeys(String text, boolean submit, boolean append)
+            throws Exception {
+        Pass pass = new Pass();
+        List<Planned> plan = new ArrayList<>();
+        boolean exact = true;
+        for (int cp : text.codePoints().toArray()) {
+            int used = cp;
+            KeyMap.Stroke stroke = KeyMap.of(cp);
+            if (stroke == null && unaccented(cp) != cp) {
+                used = unaccented(cp);
+                stroke = KeyMap.of(used);
+            }
+            if (stroke == null) {
+                pass.skipped.add(string(cp));
+                exact = false;
+                continue;
+            }
+            if (used != cp || stroke.shift) exact = false;
+            plan.add(new Planned(cp, used, stroke));
+        }
+        if (plan.isEmpty()) return null;
+
+        Field field = screen.focusedField();
+        // Whether `field` is the one the keys are meant for, or only an echo of them.
+        boolean target = field != null;
+        Field only = field == null ? screen.onlyField() : null;
+        if (only != null) field = only;
+        // A password must arrive exactly as given: leave anything doubtful to setText.
+        if (field != null && field.password() && !exact) return null;
+
+        try (Keys keys = screen.keys()) {
+            keys.press(false, KeyMap.UNKNOWN); // Nothing happens, unless injecting is refused.
+            if (only != null && screen.keyboard() == null) {
+                only.activate();
+                screen.sleep(KEY_DELAY_MS);
+                target = true;
+            }
+            if (field != null && !field.refresh()) field = null;
+            String cleared = null;
+            if (append) keys.press(false, KeyMap.MOVE_END);
+            else cleared = clearByKeys(keys, field);
+            if (field != null && cleared != null) {
+                screen.sleep(KEY_DELAY_MS);
+                if (!field.refresh()) field = null;
+            }
+            String base = field == null ? null : field.text();
+
+            if (!sendPlan(keys, plan, pass)) return null;
+
+            boolean password = field != null && field.password();
+            boolean verified = false;
+            boolean mismatch = false;
+            String actual = null;
+            screen.sleep(SETTLE_MS);
+            if (field != null && field.refresh()) {
+                String expected = (append ? base : "") + pass.typed;
+                actual = field.text();
+                if (actual.equals(base) && !sameText(password, actual, expected)) {
+                    screen.sleep(SETTLE_MS);
+                    actual = field.refresh() ? field.text() : null;
+                    // The field never moved: the keys do not reach it.
+                    if (base.equals(actual) && (target || !append)) {
+                        noKeys = "the text field did not react to them";
+                        return null;
+                    }
+                }
+                if (actual != null) {
+                    verified = sameText(password, actual, expected);
+                    mismatch = !verified && !actual.equals(base);
+                    if (verified && !password && !actual.equals(expected)) pass.caseLost = true;
+                }
+            }
+
+            Map<String, Object> data = result("keyEvents", pass.typed.toString(), password);
+            data.put("verified", verified);
+            if (cleared != null) data.put("cleared", cleared);
+            if (mismatch) {
+                data.put("mismatch", true);
+                if (!password) data.put("fieldText", actual);
+            }
+            report(data, pass, password);
+            if (submit) {
+                boolean submitted = false;
+                if (!mismatch) {
+                    try {
+                        keys.press(false, KeyMap.ENTER);
+                        submitted = true;
+                        screen.sleep(SETTLE_MS);
+                    } catch (KeyFailure e) {
+                        // The text is in; only report that enter was not.
+                    }
+                }
+                data.put("submitted", submitted);
+            }
+            return data;
+        } catch (KeyFailure e) {
+            // Only the probe and the clearing get here: nothing of the text was typed.
+            noKeys = e.getMessage();
+            return null;
+        }
+    }
+
+    /** Deletes the old content from the end; returns how. */
+    private String clearByKeys(Keys keys, Field field) throws KeyFailure {
+        if (field != null && field.text().isEmpty()) return "alreadyEmpty";
+        int count = field == null ? BLIND_BACKSPACES : Math.min(MAX_LENGTH, field.text().length());
+        int[] codes = new int[count + 1];
+        codes[0] = KeyMap.MOVE_END;
+        java.util.Arrays.fill(codes, 1, codes.length, KeyMap.DEL);
+        keys.press(false, codes);
+        return field == null ? "blindBackspace" : "backspace";
+    }
+
+    /**
+     * Types the planned characters, plain ones grouped into few calls and each shifted
+     * one by itself. False when it is certain that nothing arrived; throws when it
+     * stopped after that, so that no other route types the text a second time.
+     */
+    private boolean sendPlan(Keys keys, List<Planned> plan, Pass pass) throws Exception {
+        String app = screen.foregroundPackage();
+        long deadline = screen.now() + KEYBOARD_BUDGET_MS;
+        boolean noShift = false;
+        int sent = 0;
+        int i = 0;
+        while (i < plan.size()) {
+            if (sent > 0 && screen.now() > deadline) {
+                throw stopped(i, plan.size(), "took too long");
+            }
+            if (sent > 0 && !screen.foregroundPackage().equals(app)) {
+                throw stopped(i, plan.size(), "another app came to the front");
+            }
+            Planned first = plan.get(i);
+            boolean shift = first.stroke.shift && !noShift;
+            if (first.stroke.shift && noShift && !Character.isLetter(first.used)) {
+                pass.skipped.add(string(first.original));
+                i++;
+                continue;
+            }
+            int end = i + 1;
+            while (!shift && end < plan.size() && end - i < KEY_CHUNK
+                    && !plan.get(end).stroke.shift) {
+                end++;
+            }
+            int[] codes = new int[end - i];
+            for (int k = i; k < end; k++) codes[k - i] = plan.get(k).stroke.code;
+            try {
+                keys.press(shift, codes);
+            } catch (KeyFailure e) {
+                if (shift && e.notRun) {
+                    // Android 11 has no `input keycombination`: go on without capitals.
+                    noShift = true;
+                    continue;
+                }
+                if (sent == 0 && e.notRun) {
+                    noKeys = e.getMessage();
+                    return false;
+                }
+                String message = "type_text stopped after " + (e.notRun ? "" : "at least ")
+                        + sent + " of " + plan.size() + " characters: " + e.getMessage()
+                        + ". Check the screen before retrying.";
+                throw new Exception(message);
+            }
+            for (int k = i; k < end; k++) {
+                Planned p = plan.get(k);
+                pass.typed.appendCodePoint(shift || !p.stroke.shift
+                        ? p.used : Character.toLowerCase(p.used));
+                if (p.used != p.original) {
+                    pass.normalized.add(string(p.original) + "→" + string(p.used));
+                }
+                if (p.stroke.shift && !shift) pass.caseLost = true;
+            }
+            sent += end - i;
+            i = end;
+        }
+        return true;
+    }
+
+    private static void report(Map<String, Object> data, Pass pass, boolean password) {
+        if (!pass.normalized.isEmpty()) {
+            if (password) data.put("normalizedCount", pass.normalized.size());
+            else data.put("normalized", new ArrayList<>(pass.normalized));
+        }
+        if (!pass.skipped.isEmpty()) {
+            data.put("skippedCount", pass.skipped.size());
+            if (!password) data.put("skipped", new ArrayList<>(new LinkedHashSet<>(pass.skipped)));
+        }
+        if (pass.caseLost) data.put("caseNotPreserved", true);
     }
 
     // ---------- text field ----------
@@ -245,15 +482,7 @@ final class TextTyper {
             data.put("mismatch", true);
             if (!password) data.put("fieldText", actual);
         }
-        if (!pass.normalized.isEmpty()) {
-            if (password) data.put("normalizedCount", pass.normalized.size());
-            else data.put("normalized", new ArrayList<>(pass.normalized));
-        }
-        if (!pass.skipped.isEmpty()) {
-            data.put("skippedCount", pass.skipped.size());
-            if (!password) data.put("skipped", new ArrayList<>(new LinkedHashSet<>(pass.skipped)));
-        }
-        if (pass.caseLost) data.put("caseNotPreserved", true);
+        report(data, pass, password);
         if (submit) data.put("submitted", !mismatch && submitKeyboard(echo));
         return data;
     }

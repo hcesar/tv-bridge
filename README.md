@@ -23,7 +23,8 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   of the token.
 - The app connects *outbound* to the relay and long-polls for commands,
   so no port forwarding, VPN or Tailscale is needed.
-- Commands are a closed list (no shell, no arbitrary intents):
+- Commands are a closed list (no shell, no arbitrary intents; typing by key
+  events runs only `input` with listed key codes over ADB):
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
   (allowlisted streaming apps), `open_url` (allowlisted streaming
   domains), `click_text`, `click_xy`, `type_text`, `type_keyboard`, `key`
@@ -60,23 +61,56 @@ An identical JPEG returns `unchanged: true` and its byte count without
 
 `{"cmd":"type_text","text":"Coração Valente","submit":false,"append":false}`
 
-The one way to type: TV Bridge (1.9+) picks the route from what is on screen.
-TV Remote's text box and AI agents both use it. The route is, in order:
+The one way to type: TV Bridge (1.9+) picks the route. TV Remote's text box and
+AI agents both use it. The route is, in order:
 
-1. **Focused text field:** the text is set directly (`via: "setText"`),
+1. **Key events** (1.11+, `via: "keyEvents"`), as from a physical keyboard. Works
+   where the app exposes nothing to accessibility (Prime Video). **Requires
+   [ADB pairing](#automatic-unblock-over-adb) and Network debugging on.**
+2. **Focused text field:** the text is set directly (`via: "setText"`),
    accents, capitals and symbols included.
-2. **On-screen keyboard** (Disney+, Max), recognised by at least 20 different
+3. **On-screen keyboard** (Disney+, Max), recognised by at least 20 different
    letter keys: typed key by key (`via: "keyboard"`). Also used if the focused
    field does not accept the text.
-3. **The only visible text field**, when nothing is focused and there is no
+4. **The only visible text field**, when nothing is focused and there is no
    keyboard: it is clicked and set.
 
 Otherwise it fails with nothing typed.
 
+#### Key events
+
+An accessibility service cannot inject keys into another app, so TV Bridge runs
+Android's `input` command through the TV's own `adbd` (`127.0.0.1:5555`). The
+command is built only from integer key codes of a closed list (`AdbClient.keyCommand`);
+no caller text reaches the shell, and the relay has no access to a shell.
+
+- Keys: `a`-`z`, `0`-`9`, space, `* # , . - = ; ' / @ +`, enter, delete;
+  capitals and `! & ( ) ? : " _` with `input keycombination` (Android 12+). Where
+  that is missing, letters go lowercase (`caseNotPreserved`) and those symbols are
+  skipped.
+- Accents become the base letter (`normalized`), other characters are skipped
+  (`skipped`, `skippedCount`). This applies even with a focused field: send
+  `"keyEvents": false` to keep accents there.
+- Old content (`append: false`): end of line, then one delete per character of the
+  readable field, or 40 blind deletes (`cleared: "blindBackspace"`). A longer old
+  search stays partly, and an app may treat delete on an empty search as *back*.
+- Up to 16 characters go in one `input` call, on one connection.
+- With no readable field the result is `ok: true, verified: false`: the events
+  were injected, but **the app may ignore them or they may go somewhere else**.
+  Look at the screen. Open the search and put the focus on it first.
+- A readable field that does not change at all falls back to the other routes.
+- A password field is only typed this way if every character has an unshifted key;
+  otherwise `setText` is used.
+- **Fallback:** if ADB is not paired, debugging is off, the connection fails or the
+  TV refuses injection *before any character is typed*, the other routes are used;
+  the result (or error) says why (`keyEventsUnavailable`). If it fails **midway**,
+  nothing else is tried (it would type twice): the error says how many characters
+  went in.
+
 - `text`: 1 to 200 characters, not only spaces. Line breaks and tabs become one
   space (they never submit); curly quotes, long dashes and `…` become ASCII.
 - `append` (default `false`): by default the old content is **replaced**. On a
-  keyboard this uses its clear key, or backspace. If the old text cannot be
+  keyboard this uses its clear key, or backspace (key events: see above). If the old text cannot be
   read, backspace is pressed 40 times (`cleared: "blindBackspace"`), so a longer
   old search is not fully removed.
 - `submit` (default `false`): presses the field's IME enter or the keyboard's
@@ -92,7 +126,7 @@ echoed, only counts.
 
 Keyboard limitations:
 
-- An accent without its own key is dropped (`ã`→`a`, `ç`→`c`).
+- On the on-screen keyboard, an accent without its own key is dropped (`ã`→`a`, `ç`→`c`).
 - A character without a key is skipped and reported. Symbol/number layouts
   are not switched to (`123`, `#+=`).
 - Capitals need a shift key whose labels visibly change; otherwise the letter
@@ -106,7 +140,9 @@ Keyboard limitations:
 ### `key`: navigation and number keys
 
 `{"cmd":"key","key":"<name>"}` accepts `back`, `home`, `up`, `down`,
-`left`, `right`, `ok`, `play_pause`, a digit (`"0"` to `"9"`) or a string
+`left`, `right`, `ok`, `play_pause`, one letter (`"a"` to `"z"`), `space`,
+`delete`, `enter` (these need the paired ADB above; use `type_text` for more than
+one), a digit (`"0"` to `"9"`) or a string
 of up to 32 digits typed in order, for a channel number, PIN or search:
 `{"cmd":"key","key":"1234"}`.
 
@@ -117,7 +153,8 @@ focused). A sequence returns `digits` (how many were typed) instead: it
 is never echoed, and neither `data` nor `screen` carries a focused label,
 because results stay on the relay for a while.
 
-Digits are **not** real remote key presses: an accessibility service cannot
+Digit commands are **not** real remote key presses (only `type_text` uses ADB
+for digits): an accessibility service cannot
 inject `KEYCODE_0`..`KEYCODE_9` into another app. Each digit is either
 
 1. inserted at the cursor of the focused editable field,
@@ -197,12 +234,13 @@ process is running; otherwise open TV Bridge on the TV.
   exporter, and there is no SPAKE2 library without Gradle. A TV that offers
   only Wireless debugging, with nothing listening on 5555, cannot use either
   route.
-- Both clients run only the two fixed commands above.
-  There is no shell field, and no relay command reaches the ADB client.
+- TV Remote runs only the two fixed commands above. TV Bridge also uses the
+  pairing for [key events](#key-events): `input` with key codes from a closed
+  list. There is no shell field; relay text never becomes part of a command.
 - Automatic attempts never open a dialog on the TV; only *Pair* does.
 
 **Security.** A key accepted this way is a full ADB shell credential for the
-TV, even though these apps only run the two fixed commands. It is generated on the
+TV, even though these apps only run the fixed commands described here. It is generated on the
 device, kept in the app's private storage (excluded from backups) and never
 logged or sent anywhere. *Network debugging* left on lets other devices on
 your network ask to connect; refuse dialogs you did not start. To undo, use
@@ -378,7 +416,8 @@ Then point `RELAY_BASE` in `RemotePilot.java` at your Worker.
 - The pairing URL is a password; treat it like one and regenerate it
   after sharing.
 - The command list is closed and allowlisted — no shell, no arbitrary
-  apps or URLs.
+  apps or URLs. With ADB paired, whoever has the pairing URL can also send typing
+  keys (never power, home or volume codes) through `type_text` and `key`.
 - Screenshots and screen reads happen only on command; nothing is
   recorded continuously.
 - Never rent, buy or subscribe to content through automation: if a

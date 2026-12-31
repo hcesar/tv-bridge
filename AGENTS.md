@@ -91,13 +91,21 @@ string such as `1234`; see below), `volume`
 To type anything (a search, a name, an e-mail) use one command, not
 `set_text` or manual `type_keyboard`:
 `{"cmd":"type_text","text":"Coração Valente"}` (optional `submit`, `append`;
-max 200 characters; replaces the old content by default). It sets the focused
-field, else types on the on-screen keyboard, else fills the only text field;
-open the app's search first. On a keyboard, accents without a key are dropped
+max 200 characters; replaces the old content by default). It sends real key
+events (needs the TV's ADB paired and Network debugging on), else sets the
+focused field, else types on the on-screen keyboard, else fills the only text
+field; open the app's search first. With key events, or on a keyboard, accents without a key are dropped
 and characters without a key are skipped (`normalized`, `skipped` in the
 result). Check `verified`: when `false`, `read_screen` before going on. It can
 take up to two minutes, so keep waiting on `results`; do not re-send. Details
 in README.md.
+
+**Prime Video** exposes an almost empty tree: open its search (check with
+`screenshot`), then `type_text`. Expect `via: "keyEvents"`, `verified: false`,
+and confirm with `screenshot`. Without ADB pairing it cannot be typed into; the
+error says so. If the screen goes back while clearing, retry with `append: true`.
+If an app ignores key events but shows a keyboard, send `"keyEvents": false`.
+`{"cmd":"key","key":"a"}` (also `space`, `delete`, `enter`) sends one key, ADB only.
 
 Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
 `{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is

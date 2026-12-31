@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.10";
+    public static final String VERSION = "1.11";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -180,8 +180,10 @@ public final class CommandExecutor {
             AccessibilityNodeInfo focused = svc == null ? null : svc.focusedNode();
             String digits = typedDigits(cmd);
             if (digits.length() > 1 || cmd.optBoolean(HIDE_LABEL)) return summary;
+            boolean typing = "key".equals(cmd.optString("cmd"))
+                    && cmd.optString("key").toLowerCase(Locale.ROOT).matches(TYPING_KEYS);
             summary.put("focusedLabel", focused == null ? JSONObject.NULL
-                    : digits.isEmpty() ? TvAccessibilityService.labelOfNode(focused)
+                    : digits.isEmpty() && !typing ? TvAccessibilityService.labelOfNode(focused)
                     : labelWithoutFieldText(focused));
         } catch (Exception ignored) {}
         return summary;
@@ -487,18 +489,20 @@ public final class CommandExecutor {
         return new JSONObject().put("typed", typed.toString());
     }
 
-    /** A whole text, by field or on-screen keyboard; see {@link TextTyper}. */
+    /** A whole text, by key events, field or on-screen keyboard; see {@link TextTyper}. */
     private static JSONObject typeText(JSONObject cmd) throws Exception {
         Object text = cmd.opt("text");
         return new JSONObject(TextTyper.type(new TvTextScreen(requireService()),
                 text instanceof String ? (String) text : null,
-                cmd.optBoolean("submit", false), cmd.optBoolean("append", false)));
+                cmd.optBoolean("submit", false), cmd.optBoolean("append", false),
+                cmd.optBoolean("keyEvents", true)));
     }
 
     private static JSONObject key(JSONObject cmd) throws Exception {
         TvAccessibilityService svc = requireService();
         String keyName = cmd.optString("key", "").toLowerCase(Locale.ROOT);
         if (keyName.matches("[0-9]+")) return digits(svc, keyName);
+        if (keyName.matches(TYPING_KEYS)) return typingKey(svc, keyName);
         boolean ok;
         switch (keyName) {
             case "back": ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); break;
@@ -517,6 +521,24 @@ public final class CommandExecutor {
                 : TvAccessibilityService.labelOfNode(focused));
         if (!ok) throw new Exception("tecla " + keyName + " não foi aceita");
         return data;
+    }
+
+    /** Keys that exist only as real key events. */
+    private static final String TYPING_KEYS = "[a-z]|space|delete|enter";
+
+    private static JSONObject typingKey(TvAccessibilityService svc, String keyName)
+            throws Exception {
+        int code = keyName.equals("space") ? KeyMap.SPACE : keyName.equals("delete") ? KeyMap.DEL
+                : keyName.equals("enter") ? KeyMap.ENTER : KeyMap.of(keyName.charAt(0)).code;
+        try (TextTyper.Keys keys = new TvTextScreen(svc).keys()) {
+            keys.press(false, code);
+        } catch (TextTyper.KeyFailure e) {
+            throw new Exception("key " + keyName + " needs ADB key events: " + e.getMessage());
+        }
+        AccessibilityNodeInfo focused = svc.focusedNode();
+        return new JSONObject().put("key", keyName).put("ok", true).put("via", "keyEvents")
+                .put("focusedLabel", focused == null ? JSONObject.NULL
+                        : labelWithoutFieldText(focused));
     }
 
     private static final int MAX_DIGITS = 32;

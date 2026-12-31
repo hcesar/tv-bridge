@@ -25,6 +25,27 @@ final class TvTextScreen implements TextTyper.Screen {
         this.svc = svc;
     }
 
+    /** Key events through this TV's own network debugging, if the person paired it. */
+    @Override
+    public TextTyper.Keys keys() throws TextTyper.KeyFailure {
+        AdbClient.Keys adb = AdbFix.openKeys(svc);
+        return new TextTyper.Keys() {
+            @Override
+            public void press(boolean shift, int... codes) throws TextTyper.KeyFailure {
+                try {
+                    adb.press(shift, codes);
+                } catch (AdbClient.AdbException e) {
+                    throw new TextTyper.KeyFailure(e.getMessage(), e.notRun);
+                }
+            }
+
+            @Override
+            public void close() {
+                adb.close();
+            }
+        };
+    }
+
     @Override
     public String foregroundPackage() {
         return svc.foregroundPackage();
