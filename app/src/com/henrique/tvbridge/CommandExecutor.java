@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.14";
+    public static final String VERSION = "1.15";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -490,13 +490,14 @@ public final class CommandExecutor {
         return new JSONObject().put("typed", typed.toString());
     }
 
-    /** A whole text, by key events, field or on-screen keyboard; see {@link TextTyper}. */
+    /** A whole text, by input method, key events, field or keyboard; see {@link TextTyper}. */
     private static JSONObject typeText(JSONObject cmd) throws Exception {
         Object text = cmd.opt("text");
         return new JSONObject(TextTyper.type(new TvTextScreen(requireService()),
                 text instanceof String ? (String) text : null,
                 cmd.optBoolean("submit", false), cmd.optBoolean("append", false),
-                cmd.optBoolean("keyEvents", true), cmd.isNull("clear") ? null : cmd.getBoolean("clear")));
+                cmd.optBoolean("keyEvents", true), cmd.optBoolean("inputMethod", true),
+                cmd.isNull("clear") ? null : cmd.getBoolean("clear")));
     }
 
     private static JSONObject key(JSONObject cmd) throws Exception {

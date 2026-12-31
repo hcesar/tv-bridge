@@ -1,6 +1,7 @@
 package com.henrique.tvbridge;
 
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -44,6 +45,15 @@ final class TvTextScreen implements TextTyper.Screen {
                 adb.close();
             }
         };
+    }
+
+    @Override
+    public TextTyper.Editor editor() throws Exception {
+        // ImeEditor uses Android 13 classes: it must not be touched below that.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            throw new Exception("needs Android 13 or newer");
+        }
+        return ImeEditor.open(svc);
     }
 
     @Override

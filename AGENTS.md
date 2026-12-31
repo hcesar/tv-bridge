@@ -96,14 +96,17 @@ string such as `1234`; see below), `volume`
 To type anything (a search, a name, an e-mail) use one command, not
 `set_text` or manual `type_keyboard`:
 `{"cmd":"type_text","text":"Coração Valente"}` (optional `submit`, `append`,
-`clear`, max 200 characters). It sends real key
-events (needs the TV's ADB paired and Network debugging on), else sets the
-focused field, else types on the on-screen keyboard, else fills the only text
-field; open the app's search first. With key events, or on a keyboard, accents without a key are dropped
+`clear`, max 200 characters). It picks, in order: the accessibility input method
+(1.15+, Android 13+, `via: "inputMethod"`: whole text with accents, no ADB) when a
+text field is focused; real key events (needs the TV's ADB paired and Network
+debugging on); the input method for an editor the tree does not show; setting the
+focused field; the on-screen keyboard; the only text field. Open the app's search
+first. With key events, or on a keyboard, accents without a key are dropped
 and characters without a key are skipped (`normalized`, `skipped` in the
-result). Check `verified`: when `false`, `read_screen` before going on. It can
-take up to two minutes, so keep waiting on `results`; do not re-send. Details
-in README.md.
+result). Check `verified`: when `false`, `read_screen`/`screenshot` before going
+on. With `via: "inputMethod"` and nothing on screen, repeat with
+`"inputMethod": false`. It can take up to two minutes, so keep waiting on
+`results`; do not re-send. Details in README.md.
 
 Since 1.13, key events and the on-screen keyboard clear only readable,
 nonempty fields by default. With `cleared: "skippedUnreadable"`, old text
@@ -111,9 +114,10 @@ may remain. `clear: true` restores blind clearing (up to 40 backspaces),
 which may exit search. `append: true` or `clear: false` always preserves text.
 
 **Prime Video** exposes an almost empty tree: open its search (check with
-`screenshot`), then `type_text`. Expect `via: "keyEvents"`, `verified: false`,
-and confirm with `screenshot`. Without ADB pairing it cannot be typed into; the
-error says so. Leave `clear` unset to avoid blind deletes.
+`screenshot`), then `type_text`. With ADB paired expect `via: "keyEvents"`, `verified: false`,
+and confirm with `screenshot`. Without ADB pairing it works only if Prime has an
+editor for the input method (not yet tested on a device); otherwise the error
+says so. Leave `clear` unset to avoid blind deletes.
 If an app ignores key events but shows a keyboard, send `"keyEvents": false`.
 `{"cmd":"key","key":"a"}` (also `space`, `delete`, `enter`) sends one key, ADB only.
 

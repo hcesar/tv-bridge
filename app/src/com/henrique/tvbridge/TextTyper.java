@@ -11,8 +11,17 @@ import java.util.Set;
 
 /**
  * The type_text command: puts a whole text on the TV by whatever works, in this order:
- * real key events (paired ADB), focused text field, on-screen keyboard, the only
- * (unfocused) text field.
+ * accessibility input method (Android 13+, only with a focused text field), real key
+ * events (paired ADB), input method (editor with no focused field in the tree), focused
+ * text field, on-screen keyboard, the only (unfocused) text field.
+ *
+ * Why the input method is split around the key events: with a focused field in the tree
+ * its commit can be checked, and it beats key events (whole text, accents, no ADB). With
+ * nothing readable (Prime Video may be like that) a commit that goes nowhere cannot be
+ * told apart from one that worked, so key events, known to work there, keep priority.
+ *
+ * Never type twice: after a commit another route is tried only when something readable
+ * proves that nothing went in.
  *
  * No Android classes here: CommandExecutor adapts the accessibility tree to {@link Screen}.
  * Error messages never carry the text (it may be a password).
@@ -46,6 +55,38 @@ final class TextTyper {
         boolean press(String label);
     }
 
+    /** Content of an editor around its cursor. */
+    static final class Surrounding {
+        final String text;
+        final int selectionStart;
+        final int selectionEnd;
+        /** Position of {@link #text} in the whole content; negative when unknown. */
+        final int offset;
+
+        Surrounding(String text, int selectionStart, int selectionEnd, int offset) {
+            this.text = text;
+            this.selectionStart = selectionStart;
+            this.selectionEnd = selectionEnd;
+            this.offset = offset;
+        }
+    }
+
+    /** The InputConnection of the focused editor, through the accessibility input method. */
+    interface Editor {
+        boolean password();
+        /** Null when the app does not answer. */
+        Surrounding read();
+        /** Inserts at the cursor, replacing the selection. No answer comes back. */
+        void commit(String text);
+        /** Deletes around the selection; unlike a delete key, it never navigates. */
+        void delete(int before, int after);
+        void select(int start, int end);
+        /** The editor's own action (search, go, done); false when it declares none. */
+        boolean action();
+        /** Enter key through the connection. */
+        void enter();
+    }
+
     /** Key events as a physical keyboard would send them. */
     interface Keys extends AutoCloseable {
         void press(boolean shift, int... codes) throws KeyFailure;
@@ -67,6 +108,8 @@ final class TextTyper {
         /** Throws, with the reason, when key events are not available. */
         Keys keys() throws KeyFailure;
         String foregroundPackage();
+        /** Throws, with the reason, when there is no editor to write into. */
+        Editor editor() throws Exception;
         Field focusedField();
         /** The single visible text field, focused or not; null if none or several. */
         Field onlyField();
@@ -100,6 +143,8 @@ final class TextTyper {
     private final Screen screen;
     /** Why the key event route was not used; null when it was not even tried. */
     private String noKeys;
+    /** Why the input method route was not used; null when it was not even tried. */
+    private String noEditor;
 
     private final boolean allowBlindClear;
 
@@ -131,17 +176,20 @@ final class TextTyper {
     }
 
     static Map<String, Object> type(Screen screen, String raw, boolean submit, boolean append,
-                                    boolean keyEvents, Boolean clear) throws Exception {
+                                    boolean keyEvents, boolean inputMethod, Boolean clear)
+            throws Exception {
         String text = clean(raw);
         // Preserve old text on every route, including setText fallback and keyboard retries.
         append = append || Boolean.FALSE.equals(clear);
         TextTyper typer = new TextTyper(screen, Boolean.TRUE.equals(clear));
-        if (keyEvents) {
-            Map<String, Object> done = typer.byKeys(text, submit, append);
-            if (done != null) return done;
-        }
-        Map<String, Object> done = typer.run(text, submit, append);
+        Map<String, Object> done = null;
+        boolean first = inputMethod && screen.focusedField() != null;
+        if (first) done = typer.byEditor(text, submit, append);
+        if (done == null && keyEvents) done = typer.byKeys(text, submit, append);
+        if (done == null && inputMethod && !first) done = typer.byEditor(text, submit, append);
+        if (done == null) done = typer.run(text, submit, append);
         if (typer.noKeys != null) done.put("keyEventsUnavailable", typer.noKeys);
+        if (typer.noEditor != null) done.put("inputMethodUnavailable", typer.noEditor);
         return done;
     }
 
@@ -167,7 +215,134 @@ final class TextTyper {
                 + (refused ? "the text field did not accept the text and there is"
                 : "there is no text field and")
                 + " no on-screen keyboard. Open the app's search or select the field first."
-                + (noKeys == null ? "" : " Key events were not available: " + noKeys + "."));
+                + (noKeys == null ? "" : " Key events were not available: " + noKeys + ".")
+                + (noEditor == null ? "" : " The input method was not used: " + noEditor + "."));
+    }
+
+    // ---------- accessibility input method ----------
+
+    /** Null when nothing went in this way, so the other routes may be tried. */
+    private Map<String, Object> byEditor(String text, boolean submit, boolean append)
+            throws Exception {
+        Editor editor;
+        try {
+            editor = screen.editor();
+        } catch (Exception e) {
+            noEditor = e.getMessage();
+            return null;
+        }
+        // The focused field, else the only one: a second way to see what happened.
+        Field field = screen.focusedField();
+        boolean focused = field != null;
+        if (field == null) field = screen.onlyField();
+        boolean password = editor.password() || (field != null && field.password());
+
+        Surrounding old = editor.read();
+        String cleared = null;
+        // Whether the editor was seen to reflect real content.
+        boolean live = old != null && !old.text.isEmpty();
+        if (append) {
+            if (old != null) {
+                if (old.offset >= 0) {
+                    int end = old.offset + old.text.length();
+                    editor.select(end, end);
+                } else if (old.selectionStart != old.selectionEnd) {
+                    noEditor = "text is selected and the cursor cannot be moved";
+                    return null;
+                }
+            }
+        } else {
+            cleared = clearEditor(editor, old, focused ? field : null);
+        }
+        if (cleared != null) screen.sleep(KEY_DELAY_MS);
+
+        Surrounding read = editor.read();
+        String editorBase = read == null ? null : read.text;
+        String fieldBase = field != null && field.refresh() ? field.text() : null;
+
+        editor.commit(text);
+        screen.sleep(SETTLE_MS);
+
+        String inEditor = null;
+        String inField = null;
+        boolean verified = false;
+        boolean moved = false;
+        for (int attempt = 0; attempt < 2 && !verified && !moved; attempt++) {
+            if (attempt > 0) screen.sleep(SETTLE_MS);
+            read = editor.read();
+            inEditor = read == null ? null : read.text;
+            inField = fieldBase != null && field.refresh() ? field.text() : null;
+            verified = holds(password, inEditor, editorBase, text, append)
+                    || holds(password, inField, fieldBase, text, append);
+            moved = changed(editorBase, inEditor) || changed(fieldBase, inField);
+        }
+        if (!verified && !moved) {
+            // Unchanged proves nothing went in only where content is known to show up.
+            boolean proof = (fieldBase != null && inField != null)
+                    || (inEditor != null && editorBase != null && (live || !editorBase.isEmpty()));
+            if (proof) {
+                noEditor = "the editor did not take the text";
+                return null;
+            }
+        }
+
+        Map<String, Object> data = result("inputMethod", text, password);
+        data.put("verified", verified);
+        if (cleared != null) data.put("cleared", cleared);
+        boolean mismatch = !verified && moved;
+        if (mismatch) {
+            data.put("mismatch", true);
+            if (!password) {
+                data.put("fieldText", changed(editorBase, inEditor) ? inEditor : inField);
+            }
+        }
+        if (submit) {
+            boolean submitted = false;
+            if (!mismatch) {
+                submitted = editor.action() || (focused && field.submit());
+                if (!submitted) {
+                    editor.enter();
+                    submitted = true;
+                }
+                screen.sleep(SETTLE_MS);
+            }
+            data.put("submitted", submitted);
+        }
+        return data;
+    }
+
+    /** Deletes what can be read; blind only when asked for with clear:true. */
+    private String clearEditor(Editor editor, Surrounding old, Field focused) {
+        String shown = focused == null ? null : focused.text();
+        int inField = shown == null ? 0 : shown.length();
+        if (old != null && old.selectionStart != old.selectionEnd) {
+            editor.commit(""); // Replaces the selection with nothing.
+            Surrounding rest = editor.read();
+            if (rest != null) old = rest;
+        }
+        if (old != null && !old.text.isEmpty()) {
+            int cursor = Math.max(0, Math.min(old.selectionStart, old.text.length()));
+            editor.delete(cursor, old.text.length() - cursor);
+            return "deleteSurroundingText";
+        }
+        if (inField > 0) {
+            editor.delete(inField, inField);
+            return "deleteSurroundingText";
+        }
+        if (old != null || shown != null) return "alreadyEmpty";
+        if (!allowBlindClear) return "skippedUnreadable";
+        editor.delete(MAX_LENGTH, MAX_LENGTH);
+        return "deleteSurroundingText";
+    }
+
+    private static boolean holds(boolean password, String actual, String base, String text,
+                                 boolean append) {
+        if (actual == null || (append && base == null)) return false;
+        return sameText(password, actual, (append ? base : "") + text);
+    }
+
+    private static boolean changed(String before, String after) {
+        return before != null && after != null && !before.equals(after);
     }
 
     // ---------- key events ----------

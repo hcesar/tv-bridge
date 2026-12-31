@@ -22,6 +22,8 @@ public class TextTyperTest {
         boolean focused;
         boolean keyboard;
         boolean adb = true;
+        /** Null: no editor (or Android below 13). */
+        FakeEditor editor;
         boolean fieldIgnoresKeys;
         boolean noShift;
         /** The press call (1 is the probe) that fails, and whether it surely did nothing. */
@@ -82,6 +84,14 @@ public class TextTyperTest {
                 into.append(typed);
             }
             if (into != blind) field.value = into.toString();
+        }
+
+        @Override
+        public TextTyper.Editor editor() throws Exception {
+            calls.add("editor");
+            if (editor == null) throw new Exception("no focused text editor");
+            editor.tv = this;
+            return editor;
         }
 
         @Override
@@ -175,10 +185,71 @@ public class TextTyperTest {
         public void activate() {}
     }
 
+    /** An editor writing into the field when there is one, else into its own text. */
+    static final class FakeEditor implements TextTyper.Editor {
+        Tv tv;
+        String own = "";
+        boolean readable = true;
+        /** commit() does nothing. */
+        boolean deaf;
+        /** Keeps at most this many characters. */
+        int limit = 1000;
+        int commits;
+        int deleted;
+        int actions;
+
+        String value() {
+            return tv.field != null ? tv.field.value : own;
+        }
+
+        private void value(String v) {
+            if (tv.field != null) tv.field.value = v;
+            else own = v;
+        }
+
+        @Override
+        public boolean password() {
+            return false;
+        }
+
+        @Override
+        public TextTyper.Surrounding read() {
+            String v = value();
+            return readable ? new TextTyper.Surrounding(v, v.length(), v.length(), 0) : null;
+        }
+
+        @Override
+        public void commit(String text) {
+            commits++;
+            if (deaf) return;
+            String v = value() + text;
+            value(v.substring(0, Math.min(limit, v.length())));
+        }
+
+        @Override
+        public void delete(int before, int after) {
+            deleted += before;
+            String v = value();
+            value(v.substring(0, Math.max(0, v.length() - before)));
+        }
+
+        @Override
+        public void select(int start, int end) {}
+
+        @Override
+        public boolean action() {
+            actions++;
+            return true;
+        }
+
+        @Override
+        public void enter() {}
+    }
+
     private static final String PHRASE = "todo mundo odeia o chris";
 
     private static Map<String, Object> type(Tv tv, String text) throws Exception {
-        return TextTyper.type(tv, text, false, false, true, null);
+        return TextTyper.type(tv, text, false, false, true, true, null);
     }
 
     private static String error(Tv tv, String text) {
@@ -204,6 +275,7 @@ public class TextTyperTest {
         keyboardClearing();
         fallbacks();
         midway();
+        inputMethod();
         System.out.println("TextTyperTest: " + checks + " checks passed");
     }
 
@@ -226,12 +298,12 @@ public class TextTyperTest {
         check(tv.presses == 3, "probe and two grouped calls, got " + tv.presses);
 
         tv = new Tv();
-        data = TextTyper.type(tv, "chris", false, false, true, true);
+        data = TextTyper.type(tv, "chris", false, false, true, true, true);
         check(data.get("cleared").equals("blindBackspace") && tv.deletes == 40
                 && tv.moves == 0 && data.get("verified").equals(false), "forced blind clear");
 
         tv = new Tv();
-        data = TextTyper.type(tv, "chris", true, true, true, true);
+        data = TextTyper.type(tv, "chris", true, true, true, true, true);
         check(tv.deletes == 0 && !data.containsKey("cleared"), "append does not clear");
         check(tv.entered && data.get("submitted").equals(true), "enter");
 
@@ -263,7 +335,7 @@ public class TextTyperTest {
         check(tv.field.value.equals(PHRASE) && tv.field.sets == 0, "keys before setText");
 
         tv = focused("abc");
-        data = TextTyper.type(tv, "def", false, true, true, null);
+        data = TextTyper.type(tv, "def", false, true, true, true, null);
         check(tv.field.value.equals("abcdef") && data.get("verified").equals(true), "append");
 
         tv = focused("");
@@ -276,7 +348,7 @@ public class TextTyperTest {
 
         for (boolean keys : new boolean[]{true, false}) {
             tv = focused("abc");
-            data = TextTyper.type(tv, "def", false, false, keys, false);
+            data = TextTyper.type(tv, "def", false, false, keys, true, false);
             check(tv.deletes == 0 && tv.field.value.equals("abcdef")
                     && data.get("verified").equals(true), "clear false");
         }
@@ -305,15 +377,15 @@ public class TextTyperTest {
         Map<String, Object> data = type(tv, "abc");
         check(tv.deletes == 0 && data.get("cleared").equals("skippedUnreadable")
                 && data.get("verified").equals(false), "keyboard skips unreadable");
-        data = TextTyper.type(tv, "abc", false, false, false, true);
+        data = TextTyper.type(tv, "abc", false, false, false, true, true);
         check(tv.deletes == 40 && data.get("cleared").equals("blindBackspace"), "keyboard forced");
 
         tv = new Tv();
         tv.keyboard = true;
         tv.field = new FakeField("old");
-        data = TextTyper.type(tv, "abc", false, false, false, null);
+        data = TextTyper.type(tv, "abc", false, false, false, true, null);
         check(tv.deletes == 3 && data.get("verified").equals(true), "keyboard exact");
-        data = TextTyper.type(tv, "def", false, false, false, false);
+        data = TextTyper.type(tv, "def", false, false, false, true, false);
         check(tv.deletes == 3 && tv.field.value.equals("abcdef")
                 && data.get("verified").equals(true), "keyboard preserves text");
     }
@@ -349,7 +421,7 @@ public class TextTyperTest {
         }
 
         tv = focused("");
-        data = TextTyper.type(tv, "chris", false, false, false, null);
+        data = TextTyper.type(tv, "chris", false, false, false, true, null);
         check(data.get("via").equals("setText") && !tv.calls.contains("keys"), "keyEvents:false");
     }
 
@@ -370,5 +442,95 @@ public class TextTyperTest {
         tv.leaveAppAfter = "launcher";
         message = error(tv, PHRASE);
         check(message.contains("after 16 of 24") && message.contains("another app"), message);
+    }
+
+    private static Tv editing(String value) {
+        Tv tv = focused(value);
+        tv.editor = new FakeEditor();
+        return tv;
+    }
+
+    /** An editor, but nothing readable in the tree. */
+    private static Tv blindEditor() {
+        Tv tv = new Tv();
+        tv.editor = new FakeEditor();
+        return tv;
+    }
+
+    private static void inputMethod() throws Exception {
+        Tv tv = editing("old");
+        Map<String, Object> data = TextTyper.type(tv, "Coração €", true, false, true, true, null);
+        check(data.get("via").equals("inputMethod") && data.get("verified").equals(true)
+                && tv.field.value.equals("Coração €"), "whole text");
+        check(data.get("cleared").equals("deleteSurroundingText") && tv.editor.deleted == 3, "cleared");
+        check(!tv.calls.contains("keys") && tv.field.sets == 0, "before key events");
+        check(tv.editor.actions == 1 && data.get("submitted").equals(true), "editor action");
+
+        tv = editing("abc");
+        data = TextTyper.type(tv, "def", false, true, true, true, null);
+        check(tv.field.value.equals("abcdef") && tv.editor.deleted == 0
+                && data.get("verified").equals(true) && !data.containsKey("cleared"), "append");
+
+        tv = editing("abc");
+        data = TextTyper.type(tv, "def", false, false, true, true, false);
+        check(tv.field.value.equals("abcdef") && tv.editor.deleted == 0, "clear false");
+
+        tv = editing("");
+        tv.editor.deaf = true;
+        data = type(tv, "chris");
+        check(data.get("via").equals("keyEvents") && tv.field.value.equals("chris")
+                && data.containsKey("inputMethodUnavailable"), "deaf editor falls back once");
+
+        tv = editing("");
+        tv.editor.limit = 3;
+        data = type(tv, "chris");
+        check(data.get("via").equals("inputMethod") && data.get("mismatch").equals(true)
+                && data.get("fieldText").equals("chr") && !tv.calls.contains("keys")
+                && tv.field.sets == 0, "partial commit never falls back");
+
+        tv = blindEditor(); // Prime-like with ADB: as before.
+        data = type(tv, "chris");
+        check(data.get("via").equals("keyEvents") && tv.editor.commits == 0, "keys first when blind");
+
+        tv = blindEditor();
+        tv.adb = false;
+        data = type(tv, "Coração");
+        check(data.get("via").equals("inputMethod") && data.get("verified").equals(true)
+                && data.containsKey("keyEventsUnavailable"), "no ADB, editor readback");
+
+        tv = blindEditor();
+        tv.adb = false;
+        tv.keyboard = true;
+        tv.editor.readable = false;
+        data = type(tv, "chris");
+        check(data.get("via").equals("inputMethod") && data.get("verified").equals(false)
+                && data.get("cleared").equals("skippedUnreadable") && tv.editor.deleted == 0
+                && tv.clicked.length() == 0, "unreadable: no blind delete, no second route");
+
+        tv = blindEditor();
+        tv.adb = false;
+        tv.keyboard = true;
+        tv.editor.deaf = true; // Empty before and after: no proof either way.
+        data = type(tv, "chris");
+        check(data.get("verified").equals(false) && tv.clicked.length() == 0, "no proof, no retype");
+
+        tv = blindEditor();
+        tv.adb = false;
+        tv.keyboard = true;
+        tv.editor.deaf = true;
+        tv.editor.own = "old"; // Seen to hold content, then to delete it.
+        data = type(tv, "chris");
+        check(data.get("via").equals("keyboard") && tv.clicked.toString().equals("chris"),
+                "proven deaf editor");
+
+        tv = editing("");
+        data = TextTyper.type(tv, "chris", false, false, true, false, null);
+        check(data.get("via").equals("keyEvents") && !tv.calls.contains("editor"), "inputMethod:false");
+
+        tv = focused("");
+        tv.adb = false;
+        data = type(tv, "chris");
+        check(data.get("via").equals("setText")
+                && data.get("inputMethodUnavailable").equals("no focused text editor"), "no editor");
     }
 }

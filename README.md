@@ -109,18 +109,63 @@ and reports the last observations, including any persistent capture error.
 The one way to type: TV Bridge (1.9+) picks the route. TV Remote's text box and
 AI agents both use it. The route is, in order:
 
-1. **Key events** (1.11+, `via: "keyEvents"`), as from a physical keyboard. Works
+1. **Input method** (1.15+, `via: "inputMethod"`), when a text field is focused in
+   the accessibility tree. See [below](#input-method). Android 13+, no ADB.
+2. **Key events** (1.11+, `via: "keyEvents"`), as from a physical keyboard. Works
    where the app exposes nothing to accessibility (Prime Video). **Requires
    [ADB pairing](#automatic-unblock-over-adb) and Network debugging on.**
-2. **Focused text field:** the text is set directly (`via: "setText"`),
+3. **Input method again**, if step 1 did not apply (an editor, but no focused
+   field in the tree) and key events typed nothing.
+4. **Focused text field:** the text is set directly (`via: "setText"`),
    accents, capitals and symbols included.
-3. **On-screen keyboard** (Disney+, Max), recognised by at least 20 different
+5. **On-screen keyboard** (Disney+, Max), recognised by at least 20 different
    letter keys: typed key by key (`via: "keyboard"`). Also used if the focused
    field does not accept the text.
-4. **The only visible text field**, when nothing is focused and there is no
+6. **The only visible text field**, when nothing is focused and there is no
    keyboard: it is clicked and set.
 
 Otherwise it fails with nothing typed.
+
+#### Input method
+
+The accessibility service declares `flagInputMethodEditor`, so on **Android 13
+(API 33) or newer** it can write through the focused editor's `InputConnection`
+(`AccessibilityInputConnection`). It does not replace the TV's keyboard. The
+whole text goes in at once, accents, capitals and symbols included, with no ADB.
+It only works if the app has a standard editor with input focus; a keyboard that
+the app draws itself, with no editor behind it, is not one. Which streaming apps
+qualify has to be [measured on the device](#test-script-input-method-on-the-xiaomi).
+
+It is skipped, and the next route used, below Android 13, when no editor has
+input focus, or when the editor takes raw keys only (`TYPE_NULL`).
+
+**Why it goes before key events only sometimes.** A focused field in the tree
+lets TV Bridge check the result, and the input method is then the better route.
+With nothing readable there, a commit that the app ignores may look the same as
+one that worked. Key events, already known to work in such a case (Prime Video),
+keep priority, so paired TVs behave there as before.
+
+**Never twice.** The commit has no answer, so TV Bridge reads the editor and the
+field back (twice if needed):
+
+- they show the text: `verified: true`;
+- they changed but differ (length limit, filter, autocorrection):
+  `mismatch: true` and `fieldText`. Nothing else is tried;
+- unchanged, and known to show content (a readable tree field, or an editor that
+  held or showed text): nothing went in, so the next route is used;
+- otherwise (unreadable, or empty before and after with no tree field):
+  `via: "inputMethod", verified: false`, and nothing else is tried. **Look at the
+  screen.** If nothing is there, repeat with `"inputMethod": false`.
+
+Clearing uses `deleteSurroundingText`, which unlike a delete key never navigates
+back. `submit` runs the editor's action (search, go, done); without one, the
+field's IME enter, else an Enter key on the connection. `submitted: true` means
+the request was sent.
+
+- `inputMethod` (optional boolean, default `true`): `false` skips this route, as
+  `keyEvents: false` skips key events.
+- `inputMethodUnavailable` in a result (or error) says why the route was not
+  used. It is absent when an earlier route did the typing.
 
 #### Key events
 
@@ -155,7 +200,8 @@ no caller text reaches the shell, and the relay has no access to a shell.
 
 - `text`: 1 to 200 characters, not only spaces. Line breaks and tabs become one
   space (they never submit); curly quotes, long dashes and `…` become ASCII.
-- `clear` (optional boolean, 1.13+) controls both key events and the on-screen keyboard.
+- `clear` (optional boolean, 1.13+) controls the input method, key events and the
+  on-screen keyboard.
   - Omitted: clear only readable, nonempty fields. An empty field reports
     `cleared: "alreadyEmpty"`. An unreadable field reports
     `cleared: "skippedUnreadable"` and typing starts at the current cursor.
@@ -164,9 +210,12 @@ no caller text reaches the shell, and the relay has no access to a shell.
     (`blindBackspace`) may leave part of a longer search. **An app may exit
     search on a delete in an empty field.**
   - `false`: preserve existing text on all routes, including direct field entry.
+  - On the input method, `true` deletes up to 200 characters on each side even if
+    unreadable; that is safe (no navigation).
 - `append: true` overrides even `clear: true`. Like `clear: false`, it skips
   clearing and omits `cleared`. The default for `append` is `false`.
-- `cleared: "backspace"` means a counted deletion (up to 200). The on-screen
+- `cleared: "deleteSurroundingText"` is the input method's deletion.
+  `cleared: "backspace"` means a counted deletion (up to 200). The on-screen
   keyboard prefers its clear key (`clearKey`) when clearing is requested.
   If deletion fails, it reports `none` or `partial`. Direct field entry
   (`setText`) omits `cleared`.
@@ -333,6 +382,40 @@ with the release APKs built by CI.
    manager, open it on the TV and watch TV Remote. Expected: *Unblocking over
    ADB…*, then accessibility returns without touching either device.
 8. Leave the TV unused for more than 7 days, then repeat step 5.
+
+### Test script: input method on the Xiaomi
+
+Not yet run on a device: record the results here or in the ticket, do not assume
+them. Use 1.15 (see the signing note above; reinstalling creates a new pairing
+code and needs ADB pairing again). Check that accessibility is on. Send commands
+with `TVBRIDGE_URL=<pairing url> python3 pilot.py '<command>'` (never paste the
+URL into notes).
+
+For each of **Disney+**, **Max** and **Prime Video**, open the app's search and
+put the focus where you would type (first on the text box if there is one, then
+also on the on-screen keyboard). Send `{"cmd":"read_screen"}`, then:
+
+1. `{"cmd":"type_text","text":"Coração","keyEvents":false}`: the input method
+   without ADB. Then `screenshot` and `read_screen`.
+2. `{"cmd":"type_text","text":"chris"}`: the normal order. The old text must be
+   replaced, not appended to.
+3. `{"cmd":"type_text","text":" odeia","append":true,"submit":true}`: appends,
+   and the search runs.
+4. If 1 gave `verified: false`, clear the search and repeat it with
+   `"inputMethod": false` to see what the other routes do.
+
+Also try it once in a password field (e.g. a login form you already have open;
+do not sign out for this): the result must not echo the text.
+
+| App | read_screen shows a focused field? | `via` | `verified` | `inputMethodUnavailable` | Text on screen? | Submit worked? |
+|---|---|---|---|---|---|---|
+| Disney+ | | | | | | |
+| Max | | | | | | |
+| Prime Video | | | | | | |
+
+The text must never appear twice. A `verified: true` with nothing on screen is a
+bug: note it. Also check that a normal remote and the TV's own keyboard still
+work with accessibility on.
 
 ## Requirements
 
