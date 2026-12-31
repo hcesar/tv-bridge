@@ -41,6 +41,45 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 The pilot protocol is documented in the relay source
 (`relay/src/worker.js`) and `pilot.py` is a small reference client.
 
+### Command ids, batches and duplicates (1.16+)
+
+Give every command a new `id`. An id is single-use for 10 minutes, so that a
+resend never repeats an action or returns an old result as if it were new.
+
+- The relay refuses the whole `POST /commands` with HTTP 409
+  `{"ok":false,"duplicate":true,"duplicateIds":[...]}` when any id was already
+  used (queued, running or answered) or appears twice in the batch. Nothing is
+  queued. If you are retrying because the answer to a POST was lost, `GET /results`
+  for those ids; do not send them again.
+- The TV also remembers the ids it has started (kept across restarts, 10
+  minutes, at most 1000). A repeated one is not executed; its result is
+  `{"ok":false,"duplicate":true}`. The relay keeps the original result if it
+  still has it. Shortcut steps are not affected.
+
+A batch stops at its first error. Every later command still gets a result,
+`{"ok":false,"skipped":true}`, so there is nothing to wait for. A skipped
+command did not run; send it again with a new id.
+
+### `media` and play/pause
+
+`{"cmd":"media","action":"play|pause|next|previous","package":"disney"}`
+
+Use `media` with `play` or `pause` to reach a known state, in shortcuts and
+retries too. `key` `play_pause` toggles: sending it twice undoes it.
+
+`package` (optional, 1.16+) is a package name or an `open_app` alias and only
+that app's session is used; without one the command fails instead of going to
+another app. Without `package`, the foreground app's session is preferred,
+then a playing one, then any.
+
+### Shortcut parameters
+
+`run_shortcut` replaces `{{name}}` with `params.name` inside the string values of
+the saved steps (not in field names). Quotes and backslashes are plain text and
+a value cannot add fields or commands. Values must be strings, numbers or
+booleans; anything else fails before the first step. A placeholder with no
+parameter stays as written.
+
 ### Control and screenshots
 
 With TV Bridge 1.7 and the updated relay, batches containing keys, volume,
@@ -250,7 +289,8 @@ Keyboard limitations:
 `delete`, `enter` (these need the paired ADB above; use `type_text` for more than
 one), a digit (`"0"` to `"9"`) or a string
 of up to 32 digits typed in order, for a channel number, PIN or search:
-`{"cmd":"key","key":"1234"}`.
+`{"cmd":"key","key":"1234"}`. `play_pause` toggles; prefer
+[`media` `play` / `pause`](#media-and-playpause).
 
 The result carries `via`: `focusedField`, `clipboardPaste`,
 `screenKeypad`, or several joined with `+`. A single digit also returns

@@ -184,6 +184,11 @@ public final class RemotePilot {
                         results = new JSONArray().put(new JSONObject().put("id", first.getString("id"))
                                 .put("cmd", cmd.getString("cmd")).put("ok", false)
                                 .put("error", "Command expired in queue"));
+                        for (int n = 1; n < batch.length(); n++) {
+                            results.put(CommandExecutor.notRun(
+                                    CommandExecutor.unwrap(batch.getJSONObject(n)), "skipped",
+                                    "skipped: the batch expired in queue"));
+                        }
                     } else {
                         results = CommandExecutor.executeBatch(context, batch);
                     }

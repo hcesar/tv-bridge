@@ -12,6 +12,9 @@ import qrcode from "qrcode-generator";
 
 const COMMAND_TTL_MS = 5 * 60 * 1000;
 const RESULT_TTL_MS = 10 * 60 * 1000;
+// Ids are single-use for as long as a result may be kept.
+const ID_TTL_MS = RESULT_TTL_MS;
+const MAX_SEEN_IDS = 1000;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_COMMAND_BODY = 256 * 1024;
 const MAX_RESULT_BODY = 1536 * 1024;
@@ -93,6 +96,7 @@ export class Room {
   prune() {
     const now = Date.now();
     this.data.queue = this.data.queue.filter(c => now - c.ts < (c.ttl ?? COMMAND_TTL_MS));
+    this.data.seen = (this.data.seen ?? []).filter(([, ts]) => now - ts < ID_TTL_MS);
     for (const [id, r] of Object.entries(this.data.results)) {
       if (now - r.ts > RESULT_TTL_MS) this.forget(id);
     }
@@ -202,6 +206,8 @@ export class Room {
       const results = Array.isArray(body.results) ? body.results : [body];
       for (const r of results) {
         if (r && typeof r.id === "string") {
+          // "Already executed" from the TV must not replace the original result.
+          if (r.duplicate === true && Object.hasOwn(data.results, r.id)) continue;
           this.forget(r.id);
           Object.defineProperty(data.results, r.id, {
             value: { ts: Date.now(), result: r }, enumerable: true, configurable: true, writable: true,
@@ -236,14 +242,46 @@ export class Room {
         ids.push(id);
         entries.push({ id, cmd, ts, batch });
       }
+      // A reused id would make GET /results hand out the old result as if it were
+      // new. Refuse the whole batch: running only part of a sequence is worse.
+      const known = new Set([...data.seen.map(([id]) => id),
+        ...data.queue.map(c => c.id), ...Object.keys(data.results)]);
+      // TV Remote before 1.3 reuses the id of a read screenshot on a no-op to
+      // shrink its stored result. Answer that here instead of refusing it.
+      const tombstone = e => known.has(e.id) && e.cmd.cmd === "wait" && e.cmd.ms === 0;
+      const inBatch = new Set();
+      const duplicateIds = new Set();
+      for (const e of entries) {
+        if (inBatch.has(e.id) || (known.has(e.id) && !tombstone(e))) duplicateIds.add(e.id);
+        inBatch.add(e.id);
+      }
+      if (duplicateIds.size) {
+        return json({
+          ok: false,
+          duplicate: true,
+          duplicateIds: [...duplicateIds],
+          error: "duplicate command id, nothing was queued: use new ids, "
+            + "or GET /results for the earlier ones",
+        }, 409);
+      }
+      const fresh = entries.filter(e => !tombstone(e));
       if (body.onlineOnly && ts - data.lastSeen >= 40000) {
         return json({ ok: true, ids: [], deviceOnline: false });
       }
       if (body.onlineOnly) {
-        for (const entry of entries) entry.ttl = 5000;
+        for (const entry of fresh) entry.ttl = 5000;
+      }
+      for (const { id } of entries.filter(tombstone)) {
+        if (!Object.hasOwn(data.results, id)) continue;
+        this.forget(id);
+        Object.defineProperty(data.results, id, {
+          value: { ts, result: { id, cmd: "wait", ok: true, duplicate: true, data: { waitedMs: 0 } } },
+          enumerable: true, configurable: true, writable: true,
+        });
       }
       if (typeof body.discardResult === "string") this.forget(body.discardResult);
-      data.queue.push(...entries);
+      data.queue.push(...fresh);
+      data.seen = [...data.seen, ...fresh.map(e => [e.id, ts])].slice(-MAX_SEEN_IDS);
       await this.save();
       this.wake(this.pollWaiters);
       return json({

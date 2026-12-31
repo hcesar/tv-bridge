@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.15";
+    public static final String VERSION = "1.16";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -59,20 +59,68 @@ public final class CommandExecutor {
 
     private CommandExecutor() {}
 
-    /** Executa a lista em sequência; para no primeiro erro. */
+    /**
+     * Executa a lista em sequência. Depois do primeiro erro os demais voltam com
+     * skipped, sem executar; um id já executado volta com duplicate. Cada comando
+     * tem um resultado, para o cliente não esperar por ids que nunca virão.
+     */
     public static JSONArray executeBatch(Context context, JSONArray commands) {
         JSONArray results = new JSONArray();
+        String failed = null;
         for (int i = 0; i < commands.length(); i++) {
-            JSONObject item = commands.optJSONObject(i);
-            JSONObject cmd = item == null ? null : item.optJSONObject("cmd") != null
-                    ? item.optJSONObject("cmd") : item;
-            // Relay entrega {id, cmd:{...}, ts}; aceita também o comando direto.
-            if (cmd == null) cmd = new JSONObject();
-            JSONObject result = executeOne(context, cmd, 0);
+            JSONObject cmd = unwrap(commands.optJSONObject(i));
+            String id = cmd.optString("id", "");
+            JSONObject result;
+            // Checked even after a failure: "skipped" would wrongly say it never ran.
+            if (!id.isEmpty() && (failed == null ? !claimId(context, id) : seenId(context, id))) {
+                result = notRun(cmd, "duplicate",
+                        "duplicate command id: already executed, not run again");
+            } else if (failed != null) {
+                result = notRun(cmd, "skipped",
+                        "skipped: an earlier command in this batch failed (" + failed + ")");
+            } else {
+                result = executeOne(context, cmd, 0);
+            }
             results.put(result);
-            if (!result.optBoolean("ok")) break;
+            if (failed == null && !result.optBoolean("ok")) failed = id;
         }
         return results;
+    }
+
+    /** Relay entrega {id, cmd:{...}, ts}; aceita também o comando direto. */
+    static JSONObject unwrap(JSONObject item) {
+        if (item == null) return new JSONObject();
+        JSONObject cmd = item.optJSONObject("cmd");
+        return cmd != null ? cmd : item;
+    }
+
+    /** Result of a command that was not executed; flag is "skipped" or "duplicate". */
+    static JSONObject notRun(JSONObject cmd, String flag, String error) {
+        JSONObject result = new JSONObject();
+        try {
+            result.put("id", cmd.optString("id", ""));
+            result.put("cmd", cmd.optString("cmd", ""));
+            result.put("ok", false);
+            result.put(flag, true);
+            result.put("error", error);
+        } catch (Exception ignored) {}
+        return result;
+    }
+
+    // Actions and screenshots run on two threads; both go through these two methods.
+    private static synchronized boolean claimId(Context context, String id) {
+        SharedPreferences prefs = context.getSharedPreferences("executed_ids", Context.MODE_PRIVATE);
+        IdLedger ledger = new IdLedger(prefs.getString("ids", ""));
+        if (!ledger.claim(id, System.currentTimeMillis())) return false;
+        // commit, before executing: a process death midway must not allow a second run.
+        prefs.edit().putString("ids", ledger.serialize()).commit();
+        return true;
+    }
+
+    /** Like claimId, without recording: a skipped command has not run. */
+    private static synchronized boolean seenId(Context context, String id) {
+        SharedPreferences prefs = context.getSharedPreferences("executed_ids", Context.MODE_PRIVATE);
+        return !new IdLedger(prefs.getString("ids", "")).claim(id, System.currentTimeMillis());
     }
 
     static JSONObject executeOne(Context context, JSONObject cmd, int depth) {
@@ -812,7 +860,7 @@ public final class CommandExecutor {
     }
 
     private static JSONObject mediaKey(TvAccessibilityService svc) throws Exception {
-        MediaController controller = firstMediaController(svc);
+        MediaController controller = pickMediaController(svc, null);
         if (controller != null) {
             controller.dispatchMediaButtonEvent(
                     new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
@@ -855,9 +903,20 @@ public final class CommandExecutor {
 
     private static JSONObject media(Context context, JSONObject cmd) throws Exception {
         String action = cmd.optString("action", "").toLowerCase(Locale.ROOT);
-        MediaController controller = firstMediaController(context);
+        String[] wanted = null;
+        if (cmd.has("package")) {
+            Object value = cmd.opt("package");
+            String raw = value instanceof String ? ((String) value).trim() : "";
+            if (raw.isEmpty()) throw new Exception("media: package must be a non-empty string");
+            wanted = APPS.get(raw.toLowerCase(Locale.ROOT));
+            if (wanted == null) wanted = new String[]{raw};
+        }
+        MediaController controller = pickMediaController(context, wanted);
         if (controller == null) {
-            throw new Exception("nenhuma sessão de mídia (acesso a notificações ativado?)");
+            throw new Exception(wanted == null
+                    ? "nenhuma sessão de mídia (acesso a notificações ativado?)"
+                    : "no media session for " + cmd.optString("package")
+                            + " (is it playing something? is notification access on?)");
         }
         switch (action) {
             case "play": controller.getTransportControls().play(); break;
@@ -976,16 +1035,7 @@ public final class CommandExecutor {
         String stored = shortcutPrefs(context).getString(name, null);
         if (stored == null) throw new Exception("shortcut not found: " + name);
         JSONArray steps = storedSteps(stored);
-        JSONObject params = cmd.optJSONObject("params");
-        if (params != null) {
-            String json = steps.toString();
-            java.util.Iterator<String> keys = params.keys();
-            while (keys.hasNext()) {
-                String k = keys.next();
-                json = json.replace("{{" + k + "}}", params.optString(k, ""));
-            }
-            steps = new JSONArray(json);
-        }
+        substituteParams(steps, shortcutParams(cmd));
         JSONArray stepResults = new JSONArray();
         for (int i = 0; i < steps.length(); i++) {
             JSONObject step = steps.getJSONObject(i);
@@ -1001,6 +1051,41 @@ public final class CommandExecutor {
             }
         }
         return new JSONObject().put("shortcut", name).put("stepResults", stepResults);
+    }
+
+    /** params as strings. Anything but strings, numbers and booleans is refused. */
+    private static Map<String, String> shortcutParams(JSONObject cmd) throws Exception {
+        Map<String, String> values = new LinkedHashMap<>();
+        if (!cmd.has("params") || cmd.isNull("params")) return values;
+        JSONObject params = cmd.optJSONObject("params");
+        if (params == null) throw new Exception("params must be an object");
+        for (java.util.Iterator<String> keys = params.keys(); keys.hasNext();) {
+            String key = keys.next();
+            Object value = params.get(key);
+            if (!(value instanceof String || value instanceof Number || value instanceof Boolean)) {
+                throw new Exception("param " + key + " must be a string, number or boolean");
+            }
+            values.put(key, params.optString(key));
+        }
+        return values;
+    }
+
+    /** Substitutes inside string values only, at any depth; keys and structure never change. */
+    private static Object substituteParams(Object node, Map<String, String> params)
+            throws Exception {
+        if (node instanceof String) return ShortcutParams.substitute((String) node, params);
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length(); i++) {
+                array.put(i, substituteParams(array.get(i), params));
+            }
+        } else if (node instanceof JSONObject) {
+            JSONObject object = (JSONObject) node;
+            List<String> keys = new ArrayList<>();
+            object.keys().forEachRemaining(keys::add);
+            for (String key : keys) object.put(key, substituteParams(object.get(key), params));
+        }
+        return node;
     }
 
     private static JSONObject listShortcuts(Context context) throws Exception {
@@ -1056,19 +1141,24 @@ public final class CommandExecutor {
 
     // ---------- sessão de mídia ----------
 
-    private static MediaController firstMediaController(Context context) {
+    /** wanted: packages to restrict to, or null to prefer the foreground app. */
+    private static MediaController pickMediaController(Context context, String[] wanted) {
         try {
             MediaSessionManager manager =
                     (MediaSessionManager) context.getSystemService(Context.MEDIA_SESSION_SERVICE);
             List<MediaController> sessions = manager.getActiveSessions(
                     new ComponentName(context, MediaListener.class));
-            MediaController fallback = null;
+            List<String> packages = new ArrayList<>();
+            List<Boolean> playing = new ArrayList<>();
             for (MediaController controller : sessions) {
                 PlaybackState state = controller.getPlaybackState();
-                if (state != null && state.getState() == PlaybackState.STATE_PLAYING) return controller;
-                if (fallback == null) fallback = controller;
+                packages.add(controller.getPackageName());
+                playing.add(state != null && state.getState() == PlaybackState.STATE_PLAYING);
             }
-            return fallback;
+            TvAccessibilityService svc = TvAccessibilityService.instance;
+            int index = MediaPick.choose(packages, playing, wanted,
+                    svc == null ? null : svc.foregroundPackage());
+            return index < 0 ? null : sessions.get(index);
         } catch (Exception e) {
             return null;
         }

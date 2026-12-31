@@ -1,5 +1,6 @@
 #!/bin/bash
-# Host tests for type_text (TextTyper and KeyMap) against a fake screen; no device needed.
+# Host tests for type_text (TextTyper and KeyMap) against a fake screen, and for the
+# command helpers (ShortcutParams, IdLedger, MediaPick); no device needed.
 set -e
 cd "$(dirname "$0")/.."
 if [ -z "$JAVA_HOME" ] && [ -d "$HOME/workspace/tools/android/jdk" ]; then
@@ -10,5 +11,9 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 javac -encoding UTF-8 -d "$OUT" app/src/com/henrique/tvbridge/TextTyper.java \
-  app/src/com/henrique/tvbridge/KeyMap.java tools/texttest/com/henrique/tvbridge/TextTyperTest.java
+  app/src/com/henrique/tvbridge/KeyMap.java app/src/com/henrique/tvbridge/ShortcutParams.java \
+  app/src/com/henrique/tvbridge/IdLedger.java app/src/com/henrique/tvbridge/MediaPick.java \
+  tools/texttest/com/henrique/tvbridge/TextTyperTest.java \
+  tools/texttest/com/henrique/tvbridge/CommandHelpersTest.java
 java -cp "$OUT" com.henrique.tvbridge.TextTyperTest
+java -cp "$OUT" com.henrique.tvbridge.CommandHelpersTest

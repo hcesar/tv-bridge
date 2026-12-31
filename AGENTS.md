@@ -23,10 +23,10 @@ ROOM=<roomId>; TOKEN=<token>
 # Send a batch of commands (they run in order, stopping at the first error)
 curl -X POST $BASE/r/$ROOM/commands \
   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"commands":[{"id":"c1","cmd":"state"}]}'
+  -d '{"commands":[{"id":"'$(date +%s)'-c1","cmd":"state"}]}'
 
 # Read results (wait = long-poll seconds; repeat with a short wait if needed)
-curl "$BASE/r/$ROOM/results?ids=c1&wait=10" -H "Authorization: Bearer $TOKEN"
+curl "$BASE/r/$ROOM/results?ids=<the id you sent>&wait=10" -H "Authorization: Bearer $TOKEN"
 
 # Is the TV online?
 curl $BASE/r/$ROOM/status -H "Authorization: Bearer $TOKEN"
@@ -34,11 +34,16 @@ curl $BASE/r/$ROOM/status -H "Authorization: Bearer $TOKEN"
 
 Rules that will bite you if ignored:
 
-- **Command ids must be unique** (prefix them with a timestamp).
-  Reusing an id returns the *old* result and makes you think a batch did
-  not run — re-sending it then duplicates actions (e.g. typed text).
-- A batch stops at the first failing command; the rest stay `pending`
-  and never run.
+- **Command ids must be unique** (prefix them with a timestamp). An id is
+  single-use for 10 minutes: the relay answers HTTP 409 with `duplicate` and
+  `duplicateIds` and queues nothing; the TV does not run a repeated id either
+  (`"duplicate": true`). If a POST's answer was lost, read `results` for the
+  same ids before sending anything again.
+- A batch stops at the first failing command; the rest come back with
+  `"skipped": true` (TV Bridge 1.16+) and did not run.
+- **Use `media` `play` / `pause`, not `key` `play_pause`**, which toggles.
+  Add `"package":"disney"` (name or alias) to hit that app's session only;
+  without it the foreground app is preferred.
 - Commands expire after 5 minutes. If the TV is offline (standby, app
   closed), nothing runs — ask the user to wake it instead of queueing.
 - Results include a `screen` summary (foreground package, focused label)
@@ -55,6 +60,9 @@ primitive commands, with `{{param}}` placeholders.
 - `{"cmd":"list_shortcuts"}` — what is already learned (name,
   description, steps). **Check this first.**
 - `{"cmd":"run_shortcut","name":"disney-search-play","params":{"query":"retorno de jedi"}}`
+  — `{{query}}` is replaced only inside string values of the steps; quotes are
+  safe. Params are strings, numbers or booleans; a missing one leaves the
+  placeholder as written.
 - `{"cmd":"save_shortcut","name":"...","description":"...","steps":[...]}`
 - `{"cmd":"delete_shortcut","name":"..."}`
 - `{"cmd":"export_shortcuts"}` / `{"cmd":"import_shortcuts","shortcuts":[...]}`
@@ -88,7 +96,7 @@ streaming domains only, optional `app` to pin the package),
 (`submit` optional), `type_keyboard` (low level, key by key), `key`
 (`back|home|up|down|left|right|ok|play_pause`, a digit `0`-`9`, or a digit
 string such as `1234`; see below), `volume`
-(`delta`/`level`), `media` (`play|pause|next|previous`), `wait` (`ms`),
+(`delta`/`level`), `media` (`play|pause|next|previous`, optional `package`), `wait` (`ms`),
 `wait_for`, `wait_for_text`, plus the shortcut commands above and the built-in
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /
 `resume_continue_watching` for Max.

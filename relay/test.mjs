@@ -30,7 +30,13 @@ function fixture() {
     assert.equal(response.status, 200);
     return response.json();
   }
-  return { call, values, writes, tokenHash, restart() { room = new Room({ storage }); } };
+  async function send(body) {
+    const response = await room.fetch(new Request("https://local/r/" + tokenHash + "/commands", {
+      headers: { authorization: "Bearer " + secret }, method: "POST", body: JSON.stringify(body),
+    }));
+    return { status: response.status, ...await response.json() };
+  }
+  return { call, send, values, writes, tokenHash, restart() { room = new Room({ storage }); } };
 }
 
 test("control batches stay intact and FIFO, legacy poll shape remains readable", async () => {
@@ -94,4 +100,73 @@ test("long poll writes once, offline input rejected, stale input expires", async
   restart();
   assert.deepEqual((await call("commands", input)).ids, []);
   assert.deepEqual((await call("poll?wait=0")).commands.map(c => c.cmd.cmd), ["state"]);
+});
+
+test("reused ids are refused while queued, in flight and answered", async () => {
+  const { call, send, tokenHash, restart } = fixture();
+  await call("register", { tokenHash });
+  const batch = { commands: [{ id: "a", cmd: "key" }] };
+  assert.equal((await send(batch)).status, 200);
+  const refused = async body => {
+    const answer = await send(body);
+    assert.equal(answer.status, 409);
+    assert.equal(answer.ok, false);
+    assert.equal(answer.duplicate, true);
+    assert.deepEqual(answer.duplicateIds, ["a"]);
+  };
+  await refused(batch); // queued
+  assert.equal((await call("poll?wait=0")).commands.length, 1);
+  restart();
+  await refused(batch); // in flight
+  await call("result", { results: [{ id: "a", cmd: "key", ok: true }] });
+  await refused(batch); // answered
+  await refused({ commands: [{ id: "new", cmd: "key" }, { id: "a", cmd: "key" }] });
+  assert.equal((await call("status")).queued, 0);
+  assert.equal((await call("results?ids=a")).results.a.ok, true);
+  await call("commands", { discardResult: "a", cmd: "state" });
+  await refused(batch); // discarded results stay used
+  const twice = await send({ commands: [{ id: "x", cmd: "key" }, { id: "x", cmd: "key" }] });
+  assert.equal(twice.status, 409);
+});
+
+test("ids expire, offline rejection does not use them", async () => {
+  const { call, send, values, tokenHash, restart } = fixture();
+  await call("register", { tokenHash });
+  await send({ cmd: "key", id: "a" });
+  await call("poll?wait=0");
+  const data = values.get("room");
+  data.seen = data.seen.map(([id, ts]) => [id, ts - 11 * 60 * 1000]);
+  data.lastSeen = 0;
+  restart();
+  const input = { commands: [{ id: "a", cmd: "key" }], onlineOnly: true };
+  assert.deepEqual((await send(input)).ids, []);
+  await call("poll?wait=0");
+  assert.deepEqual((await send(input)).ids, ["a"]);
+});
+
+test("legacy tombstone replaces the result without queueing or refusing", async () => {
+  const { call, tokenHash } = fixture();
+  await call("register", { tokenHash });
+  await call("commands", { id: "shot", cmd: "screenshot" });
+  await call("poll?wait=0");
+  await call("result", { results: [{ id: "shot", data: { base64: "x".repeat(1000) } }] });
+  await call("commands", { commands: [{ id: "shot", cmd: "wait", ms: 0 }, { id: "s", cmd: "state" }] });
+  assert.deepEqual((await call("poll?wait=0")).commands.map(c => c.id), ["s"]);
+  assert.equal((await call("results?ids=shot")).results.shot.data.base64, undefined);
+});
+
+test("skipped results answer the long poll; a duplicate never replaces the original", async () => {
+  const { call, tokenHash } = fixture();
+  await call("register", { tokenHash });
+  await call("commands", { commands: ["a", "b", "c"].map(id => ({ id, cmd: "key" })) });
+  await call("poll?wait=0");
+  const waiting = call("results?ids=a,b,c&wait=5");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await call("result", { results: [{ id: "a", ok: false, error: "x" },
+    { id: "b", ok: false, skipped: true }, { id: "c", ok: false, skipped: true }] });
+  const done = await waiting;
+  assert.deepEqual(done.pending, []);
+  assert.equal(done.results.c.skipped, true);
+  await call("result", { results: [{ id: "a", ok: false, duplicate: true }] });
+  assert.equal((await call("results?ids=a")).results.a.error, "x");
 });
