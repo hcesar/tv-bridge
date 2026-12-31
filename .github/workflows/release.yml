@@ -54,19 +54,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
+          VERSION=$(grep -oE -- '--version-name [0-9]+\.[0-9]+(\.[0-9]+)?' app/build.sh | awk '{print $2}')
+          REMOTE_VERSION=$(grep -oE -- '--version-name [0-9]+\.[0-9]+(\.[0-9]+)?' remote/build.sh | awk '{print $2}')
           TAG="$INPUT_TAG"
           if [ -z "$TAG" ]; then
-            VERSION=$(grep -oE -- '--version-name [0-9]+\.[0-9]+(\.[0-9]+)?' app/build.sh | awk '{print $2}')
             case "$VERSION" in
               *.*.*) TAG="v$VERSION" ;;
               *) TAG="v$VERSION.0" ;;
             esac
           fi
-          echo "Releasing $TAG"
+          cp app/tv-bridge.apk "tv-bridge-$VERSION.apk"
+          cp remote/tv-remote.apk "tv-remote-$REMOTE_VERSION.apk"
+          echo "Releasing $TAG with tv-bridge-$VERSION.apk and tv-remote-$REMOTE_VERSION.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" app/tv-bridge.apk remote/tv-remote.apk --clobber
+            gh release upload "$TAG" "tv-bridge-$VERSION.apk" "tv-remote-$REMOTE_VERSION.apk" --clobber
           else
-            gh release create "$TAG" app/tv-bridge.apk remote/tv-remote.apk \
+            gh release create "$TAG" "tv-bridge-$VERSION.apk" "tv-remote-$REMOTE_VERSION.apk" \
               --title "TV Bridge $TAG" \
-              --notes "TV Bridge $TAG — tv-bridge.apk installs on the TV/stick, tv-remote.apk is the phone remote control. Install manually (see README: this kind of app is not distributed through Google Play)."
+              --notes "TV Bridge $TAG — tv-bridge-$VERSION.apk installs on the TV/stick, tv-remote-$REMOTE_VERSION.apk is the phone remote control. Install manually (see README: this kind of app is not distributed through Google Play)."
           fi
