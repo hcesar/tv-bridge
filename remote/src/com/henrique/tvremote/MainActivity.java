@@ -2,6 +2,9 @@ package com.henrique.tvremote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -9,10 +12,14 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.BackgroundColorSpan;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -55,6 +62,8 @@ public class MainActivity extends Activity {
     private static final int MAX_TEXT = 200;
     private AdbFix adbFix;
     private Button tvSetup;
+    private Button graphButton;
+    private GraphDialog graphDialog;
 
     @Override
     protected void onCreate(Bundle savedState) {
@@ -128,6 +137,7 @@ public class MainActivity extends Activity {
 
     private void connect(Pairing next) {
         stopSession();
+        if (graphDialog != null) graphDialog.dismiss();
         pairing = next;
         prefs().edit().putString(KEY_URL, next.url()).apply();
         show();
@@ -243,6 +253,13 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onGraph(GraphText graph, String json, String error) {
+                ui(() -> {
+                    if (graphDialog != null) graphDialog.display(graph, json, error);
+                });
+            }
+
+            @Override
             public void onAccessibility(boolean off) {
                 ui(off ? adbFix::unblockIfDue : adbFix::accessibilityBack);
             }
@@ -262,6 +279,9 @@ public class MainActivity extends Activity {
     private void stopSession() {
         if (session != null) session.stop();
         session = null;
+        if (graphDialog != null && graphDialog.loading) {
+            graphDialog.display(null, null, "Reading interrupted. Tap Refresh to retry.");
+        }
         // The answer for a text in flight is lost with the session: keep it in the box.
         if (sendingText != null) {
             sendingText = null;
@@ -275,6 +295,7 @@ public class MainActivity extends Activity {
         boolean ready = online && sendingText == null;
         enable(pad, ready);
         textSend.setEnabled(ready);
+        graphButton.setEnabled(ready);
     }
 
     private void sendText() {
@@ -367,6 +388,106 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
+    // The Activity handles rotations in place. This window stays open while arrange()
+    // rebuilds the controls underneath it, including during a pending read.
+    private final class GraphDialog extends Dialog {
+        private final TextView heading = text("", 14);
+        private final TextView tree = text("", 12);
+        private final ScrollView scroll = new ScrollView(MainActivity.this);
+        private final Button refresh, copy, copyJson, share;
+        private boolean loading;
+        private GraphText graph;
+        private String json;
+
+        GraphDialog() {
+            super(MainActivity.this, android.R.style.Theme_Material_NoActionBar);
+            LinearLayout root = column();
+            root.setPadding(dp(8), dp(4), dp(8), dp(4));
+            Button close = button("Close", "Close graph", v -> dismiss());
+            close.setTextSize(14);
+            LinearLayout top = new LinearLayout(MainActivity.this);
+            top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+            top.addView(close, -2, dp(48));
+            root.addView(top);
+            refresh = button("Refresh", "Read the TV graph again", v -> refresh());
+            copy = button("Copy", "Copy formatted graph", v -> copy(graph.toString()));
+            copyJson = button("Copy JSON", "Copy graph as JSON", v -> copy(json));
+            share = button("Share", "Share formatted graph", v -> share());
+            LinearLayout actions = row(refresh, copy, copyJson, share);
+            for (int i = 0; i < actions.getChildCount(); i++) {
+                ((Button) actions.getChildAt(i)).setTextSize(13);
+            }
+            root.addView(actions, -1, dp(48));
+            tree.setTypeface(Typeface.MONOSPACE);
+            tree.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            scroll.addView(tree);
+            root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            setContentView(root);
+            setOnDismissListener(d -> {
+                if (graphDialog == this) graphDialog = null;
+            });
+        }
+
+        void refresh() {
+            if (loading) return;
+            if (!online || session == null) {
+                display(null, null, "TV unavailable. Reconnect and tap Refresh.");
+                return;
+            }
+            display(null, null, null);
+            session.requestGraph();
+        }
+
+        void display(GraphText result, String raw, String error) {
+            graph = result;
+            json = raw;
+            loading = result == null && error == null;
+            refresh.setEnabled(!loading);
+            copy.setEnabled(result != null);
+            copyJson.setEnabled(result != null);
+            share.setEnabled(result != null);
+            heading.setText(result == null ? "TV graph" : result.header);
+            scroll.scrollTo(0, 0);
+            if (result == null) {
+                tree.setText(loading ? "Reading TV graph…" : error);
+                return;
+            }
+            SpannableString body = new SpannableString(result.body);
+            for (int start : result.focused) {
+                body.setSpan(new BackgroundColorSpan(Color.rgb(0, 89, 105)), start,
+                        result.body.indexOf('\n', start), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            tree.setText(body);
+            if (!result.focused.isEmpty()) {
+                tree.post(() -> {
+                    android.text.Layout layout = tree.getLayout();
+                    if (graph != result || layout == null) return;
+                    int line = layout.getLineForOffset(result.focused.get(0));
+                    scroll.scrollTo(0, Math.max(0, layout.getLineTop(line) - scroll.getHeight() / 3));
+                });
+            }
+        }
+
+        private void copy(String value) {
+            try {
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("TV graph", value));
+                Toast.makeText(MainActivity.this, "Graph copied", Toast.LENGTH_SHORT).show();
+            } catch (RuntimeException e) {
+                Toast.makeText(MainActivity.this, "Could not copy this graph", Toast.LENGTH_LONG).show();
+            }
+        }
+
+        private void share() {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, graph.toString());
+            try {
+                startActivity(Intent.createChooser(send, "Share TV graph"));
+            } catch (RuntimeException e) {
+                Toast.makeText(MainActivity.this, "Could not share this graph", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
     private void buildControls() {
         screen = new ScreenView(this);
         screen.setBackgroundColor(Color.BLACK);
@@ -401,6 +522,12 @@ public class MainActivity extends Activity {
         });
         textSend = button("Send", "Send text to the TV", v -> sendText());
         textSend.setTextSize(16);
+        graphButton = button("Graph", "Inspect the TV accessibility graph", v -> {
+            graphDialog = new GraphDialog();
+            graphDialog.show();
+            graphDialog.refresh();
+        });
+        graphButton.setTextSize(14);
         tvSetup = button("TV setup", "Set up automatic accessibility fix", v -> showTvSetup());
         tvSetup.setTextSize(14);
         disconnect = button("Disconnect", "Disconnect and forget this TV", v ->
@@ -421,6 +548,7 @@ public class MainActivity extends Activity {
         detach(textBox);
         detach(textSend);
         detach(tvSetup);
+        detach(graphButton);
         boolean landscape = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
 
@@ -452,6 +580,8 @@ public class MainActivity extends Activity {
         textRow.setGravity(Gravity.CENTER_VERTICAL);
         textRow.addView(textBox, new LinearLayout.LayoutParams(0, -2, 1));
         textRow.addView(textSend, new LinearLayout.LayoutParams(-2, dp(48)));
+
+        textRow.addView(graphButton, new LinearLayout.LayoutParams(-2, dp(48)));
 
         // Landscape has little height: the number keys sit beside the D-pad, not under it.
         if (landscape) {

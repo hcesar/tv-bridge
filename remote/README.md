@@ -27,6 +27,23 @@ on the TV. **It is a password.** Any of these works:
 The link is kept only in the app's private storage (excluded from backups).
 The app connects straight away next time. *Disconnect* erases it.
 
+## Graph
+
+In TV Remote 1.6+, tap **Graph** beside **Send** while the TV is online.
+Each tap on **Refresh** requests a new accessibility tree from the active
+TV window (`read_screen`, up to 900 nodes). The preview continues independently.
+The header shows the package, local read time, received and reported node
+counts, and **truncated** when the TV reports reaching the limit.
+
+Indentation shows the hierarchy. Each line includes the class, available
+labels, flags and screen bounds. **▶** marks input or accessibility focus.
+Some apps, including Netflix and Prime Video, may expose only an unlabeled
+root or no nodes at all. Check the preview in that case.
+
+**Copy** and **Share** use the formatted text. **Copy JSON** copies the
+original response's `data` object with indentation. Review labels for private
+information before sharing. **Close** returns to the controls.
+
 ## TV setup (ADB auto-fix)
 
 TV Remote 1.5+ unblocks TV Bridge's accessibility from the phone, for TVs where TV Bridge

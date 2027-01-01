@@ -19,11 +19,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class Session implements Runnable {
     enum State { CONNECTING, ONLINE, OFFLINE, NOT_RESPONDING, ERROR }
 
-    /** Called on either worker thread. */
+    /** Called on a worker thread. */
     interface Listener {
         void onState(State state, String detail);
 
         void onScreenshot(String jpegBase64);
+
+        void onGraph(GraphText graph, String json, String error);
 
         void onMessage(String message);
 
@@ -99,6 +101,61 @@ final class Session implements Runnable {
         // Wakes an idle worker; a request already in flight just finishes.
         thread.interrupt();
         controls.interrupt();
+    }
+
+    private boolean readingGraph;
+
+    /** A reopened dialog can join an in-flight read without queueing another. */
+    synchronized void requestGraph() {
+        if (readingGraph || stopped) return;
+        readingGraph = true;
+        new Thread(this::readGraph, "tvremote-graph").start();
+    }
+
+    private void readGraph() {
+        String id = nextId();
+        JSONObject result = null;
+        GraphText graph = null;
+        String json = null;
+        String error = null;
+        try {
+            if (stopped) return;
+            JSONObject command = new JSONObject().put("id", id).put("cmd", "read_screen")
+                    .put("maxNodes", 900);
+            if (state != State.ONLINE || !relay.send(new JSONArray().put(command)).optBoolean("deviceOnline")) {
+                error = "TV offline. Wake it and tap Refresh.";
+            } else {
+                result = await(id, 15);
+                if (result == null) {
+                    error = "Graph request timed out. Tap Refresh to retry.";
+                } else if (!result.optBoolean("ok")) {
+                    error = "Cannot read the active window. Check accessibility on the TV.";
+                } else {
+                    JSONObject data = result.getJSONObject("data");
+                    String time = java.text.DateFormat.getTimeInstance().format(new java.util.Date());
+                    json = data.toString(2);
+                    graph = new GraphText(data, time);
+                }
+            }
+        } catch (java.net.SocketTimeoutException e) {
+            error = "Graph request timed out. Tap Refresh to retry.";
+        } catch (IOException e) {
+            error = "Cannot reach the relay. Check your connection and tap Refresh.";
+        } catch (JSONException | IllegalArgumentException e) {
+            error = "Invalid graph returned by the TV.";
+        }
+        synchronized (this) {
+            readingGraph = false;
+            if (!stopped) listener.onGraph(graph, json, error);
+        }
+        // Replace only this completed result, without touching the screenshot worker's list.
+        if (result != null) {
+            try {
+                relay.send(new JSONArray().put(new JSONObject().put("id", id).put("cmd", "wait").put("ms", 0)), id);
+            } catch (IOException | JSONException ignored) {
+                // Best effort. Remaining results expire on the relay.
+            }
+        }
     }
 
     /** Queues a user command. Ignored while the TV is not online, so nothing runs late. */

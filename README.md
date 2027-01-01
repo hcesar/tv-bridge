@@ -848,6 +848,11 @@ repo's releases).
    pilot the TV. Keep it private — it is a password. Generate a new
    code in the app to invalidate the old one.
 
+On your phone, [TV Remote](remote/README.md#graph) 1.6+ can use the same
+pairing link. Tap **Graph** beside **Send** to inspect the active TV window’s
+accessibility tree, find the focused item, and copy or share a snapshot
+for debugging.
+
 ### Android 13/14: the accessibility switch keeps turning itself off
 
 Apps installed from a file are "restricted": on Android TV 13/14 there is

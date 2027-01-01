@@ -35,6 +35,9 @@ jobs:
       - name: ADB client tests
         run: bash tools/test_adb.sh
 
+      - name: Graph formatter tests
+        run: bash tools/test_graph.sh
+
       - name: Generate launcher icons
         run: |
           python3 -m pip install --quiet pillow
