@@ -30,7 +30,8 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   domains), `click_text`, `click_focused`, `click_xy`, `type_text`, `ensure_text`,
   `probe_intents`, `type_keyboard`, `type_prime_grid`, `key`
   (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
-  `wait_for`, `wait_for_text`, and saved **shortcuts** — sequences of primitive steps
+  `wait_for`, `wait_for_text`, `swipe`, `set_text`, `type_on_keyboard`,
+  `app_action`, device management of app schemas, keyboards and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
   and press play", replayable with one command.
 - Screen reading and clicking use an Android **AccessibilityService**;
@@ -73,6 +74,83 @@ that app's session is used; without one the command fails instead of going to
 another app. Without `package`, the foreground app's session is preferred,
 then a playing one, then any.
 
+### App schemas (1.20+)
+
+Learn a streaming app once on each TV. Store a record under its lowercase
+`app` slug (1–40 letters, digits, underscores or hyphens, starting with a letter
+or digit). Use an `open_app` alias when available. An optional `package` narrows
+the alias to one of its packages or identifies a custom app for media control.
+Registration never expands the launch allowlist.
+
+1. Inspect `state`, `read_screen` and `probe_intents`. Test the route to Search
+   manually and save it as `goToSearch`. Include a wait for a ready field when possible.
+2. Choose `keyboard` and test a short query. Check actual results, especially
+   when `verified` is false or absent.
+3. Learn `openTitle` from a result card and verify the detail page. Learn
+   an included play control and a playback condition. Stop for a profile, PIN,
+   login or purchase. Never rent, buy or subscribe.
+4. Save the working record and export it for reuse. Review the starting
+   screen and notes in [apps/](apps/) before using a sample on another TV.
+
+Each line below is a separate command. Inspect results between actions.
+
+```json
+{"cmd":"save_app_schema","app":"disney","goToSearch":{"url":"https://www.disneyplus.com/search","app":"disney"},"keyboard":{"type":"inputText"},"confirm":{"mediaPlaying":"disney"}}
+{"cmd":"list_app_schemas"}
+{"cmd":"app_action","app":"disney","action":"search","query":"Return of the Jedi"}
+{"cmd":"app_action","app":"disney","action":"openTitle","title":"Return of the Jedi"}
+{"cmd":"app_action","app":"disney","action":"play"}
+{"cmd":"app_action","app":"disney","action":"pause"}
+{"cmd":"app_action","app":"disney","action":"resume"}
+{"cmd":"app_action","app":"max","action":"continue_watching"}
+{"cmd":"export_app_schemas"}
+{"cmd":"import_app_schemas","schemas":[{"app":"max","confirm":{"mediaPlaying":"max"}}]}
+{"cmd":"delete_app_schema","app":"max"}
+```
+
+- Save accepts flat fields or a `schema` object. It replaces the record, increments
+  `version` from 1 and sets UTC `updatedAt`. List and export return full records
+  in `schemas`. Import validates the whole array before writing, rejects duplicate
+  apps and preserves supplied versions and ISO timestamps. Missing records require
+  explicit save or import. The Max import above illustrates a media-only record.
+- Schema fields, keyboard types and action names also accept snake_case.
+  `goToSearch` and `keyboard` go together. Search runs that route, then types
+  `query` once. `inputText` uses `type_text`, `treeKeyboard` uses it with
+  `keyEvents:false`, and `{"type":"blindKeyboard","name":"prime-video"}`
+  requires a separately registered `type_on_keyboard` grid.
+- `openTitle` requires `title`. Its route can use `{{title}}` in string values
+  (URL-encoded in links). Without a route it calls `click_text`. Query and
+  title must be nonblank and at most 200 characters.
+- `play`, `pause` and `resume` use their own routes when present. Otherwise
+  they send package-scoped media play, pause and play respectively. This needs
+  an existing session. `continueWatching` requires a learned route and fails
+  clearly without one. The examples do not provide that route.
+- Optional `confirm` holds `wait_for` conditions checked after play, resume
+  and continueWatching. Use a reliable playing label or `{"mediaPlaying":"prime"}`
+  for a playing session of that alias or package (requires notification access).
+  Verify the actual title separately. Without confirmation, success only reports
+  command execution.
+- Each route is a nonempty array of shortcut steps or an `open_url` link
+  `{"url":"…","app":"disney"}` (app optional), optionally wrapped in
+  `{"intent":{…}}`. Export normalizes links to steps. `intents` holds up to
+  10 informational links with the same allowlist. Arbitrary intents are refused.
+- Supported steps are `open_app`, `open_url`, `click_text`, `click_focused`,
+  `key`, `media`, `type_text`, `ensure_text`, `type_keyboard`, `set_text`,
+  `type_prime_grid`, `type_on_keyboard`, `wait`, `wait_for`, `wait_for_text`,
+  `state`, `read_screen`, `read_windows` and `screenshot`. Omit step IDs.
+  Shortcut `expect`, `retry` and `onFail` rules apply. Schema commands and
+  `app_action` are top-level only. Limit each record to 50 stored steps total,
+  2,000 characters of `notes` and 16,384 serialized characters. Import up to
+  50 records at a time within the relay body limit of 256 KiB.
+- Results identify `app`, canonical `action`, `schemaVersion`, `updatedAt`
+  and ordered `stepResults`. These summaries omit text, images and labels.
+  Request a separate screen read or screenshot for verification. Both
+  `needs_user` and `aborted_by_user` always stop the run.
+
+Run `bash tools/test_schema.sh` for host tests with JDK 17, Android SDK 34
+and Python 3. They use lightweight JSON test containers and parse the sample
+files with Python. Storage and TV interaction still need device checks.
+
 ### Shortcut parameters
 
 `run_shortcut` replaces `{{name}}` with `params.name` inside the string values of
@@ -111,6 +189,7 @@ immediately and repeats until all supplied conditions hold in one poll.
   and extra whitespace, as in `wait_for_text`. A search field can match too.
 - `package` accepts a foreground package name or an `open_app` alias
   such as `youtube`, which matches any of its listed packages.
+- `mediaPlaying` (1.20+) requires a playing session for the specified package or app alias.
 - `minNodes` sets a positive minimum node count. Use `1` for a non-empty tree.
 - `screenChanged: true` compares the current frame with the first successful
   capture of this wait. `screenStable: true` requires two consecutive

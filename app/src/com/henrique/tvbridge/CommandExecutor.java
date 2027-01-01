@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.19";
+    public static final String VERSION = "1.20";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -69,12 +69,13 @@ public final class CommandExecutor {
             "state", "read_screen", "read_windows", "screenshot", "probe_intents",
             "save_shortcut", "list_shortcuts", "delete_shortcut", "export_shortcuts",
             "import_shortcuts", "save_keyboard", "list_keyboards", "delete_keyboard",
-            "export_keyboards", "import_keyboards"));
+            "export_keyboards", "import_keyboards", "save_app_schema", "list_app_schemas",
+            "export_app_schemas", "import_app_schemas", "delete_app_schema"));
     /** Commands that act on the screen; a batch with one of them is an automation. */
     private static final Set<String> ACTING = new HashSet<>(Arrays.asList(
             "open_app", "open_url", "click_text", "click_xy", "swipe", "click_focused",
             "set_text", "type_keyboard", "type_text", "type_prime_grid", "ensure_text", "key", "media",
-            "shortcut", "run_shortcut", "type_on_keyboard"));
+            "shortcut", "run_shortcut", "app_action", "type_on_keyboard"));
 
     /**
      * Executa a lista em sequência. Depois do primeiro erro os demais voltam com
@@ -303,7 +304,7 @@ public final class CommandExecutor {
                 Abort.sleep(ms);
                 return new JSONObject().put("waitedMs", ms);
             }
-            case "wait_for": return new WaitFor(requireService(), cmd).run();
+            case "wait_for": return new WaitFor(requireService(), WaitFor.conditions(cmd)).run();
             case "wait_for_text": return waitForText(cmd);
             case "shortcut": return shortcut(cmd);
             case "save_shortcut": return saveShortcut(context, cmd);
@@ -312,6 +313,9 @@ public final class CommandExecutor {
             case "delete_shortcut": return deleteShortcut(context, cmd);
             case "export_shortcuts": return listShortcuts(context);
             case "import_shortcuts": return importShortcuts(context, cmd);
+            case "save_app_schema": case "list_app_schemas": case "export_app_schemas":
+            case "import_app_schemas": case "delete_app_schema": case "app_action":
+                return appSchemas(context, cmd, depth);
             case "save_keyboard": return saveKeyboard(context, cmd);
             case "list_keyboards": return listKeyboards(context);
             case "export_keyboards": return listKeyboards(context);
@@ -485,14 +489,7 @@ public final class CommandExecutor {
         android.net.Uri uri = android.net.Uri.parse(url);
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-        String[] hosts = {"disneyplus.com", "max.com", "hbomax.com", "netflix.com",
-                "primevideo.com", "amazon.com", "amazon.com.br", "globoplay.globo.com",
-                "youtube.com", "youtu.be"};
-        boolean ok = scheme.equals("disneyplus") || scheme.equals("max");
-        if (scheme.equals("https") || scheme.equals("http")) {
-            for (String h : hosts) if (host.equals(h) || host.endsWith("." + h)) ok = true;
-        }
-        if (!ok) throw new Exception("URL fora da allowlist: " + scheme + "://" + host);
+        if (!AppSchema.allowedUrl(scheme, host)) throw new Exception("URL fora da allowlist: " + scheme + "://" + host);
         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
         String app = cmd.optString("app", "").toLowerCase(Locale.ROOT);
         if (!app.isEmpty()) {
@@ -1367,7 +1364,8 @@ public final class CommandExecutor {
             JSONObject step = steps.optJSONObject(i);
             String stepCmd = step == null ? "" : step.optString("cmd", "");
             // Keyboard registrations are not steps; typing on one is.
-            if (stepCmd.isEmpty() || stepCmd.equals("save_shortcut")
+            if (stepCmd.isEmpty() || stepCmd.equals("app_action") || stepCmd.contains("_app_schema")
+                    || stepCmd.equals("save_shortcut")
                     || stepCmd.equals("delete_shortcut") || stepCmd.equals("run_shortcut")
                     || stepCmd.equals("save_keyboard") || stepCmd.equals("delete_keyboard")
                     || stepCmd.equals("import_keyboards")) {
@@ -1389,6 +1387,11 @@ public final class CommandExecutor {
         if (stored == null) throw new Exception("shortcut not found: " + name);
         JSONArray steps = storedSteps(stored);
         substituteParams(steps, shortcutParams(cmd));
+        return runSteps(context, cmd, depth, name, steps, null);
+    }
+
+    private static JSONObject runSteps(Context context, JSONObject cmd, int depth, String name,
+                                       JSONArray steps, JSONObject actionData) throws Exception {
         // Validate everything before touching the TV.
         List<StepPolicy> policies = new ArrayList<>();
         for (int i = 0; i < steps.length(); i++) {
@@ -1396,10 +1399,13 @@ public final class CommandExecutor {
         }
         JSONArray stepResults = new JSONArray();
         JSONArray failed = new JSONArray();
-        boolean typed = false;
+        boolean typed = actionData != null;
+        JSONObject data = actionData == null ? shortcutData(name, stepResults)
+                : actionData.put("stepResults", stepResults);
         try {
             for (int i = 0; i < steps.length(); i++) {
                 Abort.check();
+                if (actionData != null) checkGate();
                 JSONObject step = steps.getJSONObject(i);
                 StepPolicy policy = policies.get(i);
                 if (!step.has("id")) step.put("id", name + "-" + (i + 1));
@@ -1411,10 +1417,19 @@ public final class CommandExecutor {
                     cmd.put(HIDE_LABEL, true);
                 }
                 JSONObject result = runStep(context, step, policy, i, depth);
-                if (typed) redact(result);
+                if (actionData != null) result = appStepResult(result);
+                else if (typed) redact(result);
                 stepResults.put(result);
                 if (result.optBoolean("ok")) continue;
                 String code = result.optString("code");
+                if (actionData != null && (!policy.continueOnFail || !code.isEmpty())) {
+                    if (code.isEmpty()) checkGate();
+                    JSONObject fields = new JSONObject().put("data", data);
+                    if (result.has("needsUser")) fields.put("needsUser", result.get("needsUser"));
+                    throw new CommandError(code.isEmpty() ? "app_action_failed" : code,
+                            CommandError.ABORTED.equals(code) ? Abort.MESSAGE :
+                            "App action stopped at step " + (i + 1) + " (" + step.getString("cmd") + ")", fields);
+                }
                 // Never retried nor skipped over: the person decides.
                 if (CommandError.ABORTED.equals(code) || CommandError.NEEDS_USER.equals(code)) {
                     throw stoppedShortcut(name, i, result, stepResults);
@@ -1430,12 +1445,11 @@ public final class CommandExecutor {
             checkGate();
         } catch (Abort.Aborted e) {
             throw new CommandError(CommandError.ABORTED, e.getMessage(), new JSONObject()
-                    .put("data", shortcutData(name, stepResults)));
+                    .put("data", data));
         } catch (CommandError e) {
-            if (!e.fields.has("data")) e.fields.put("data", shortcutData(name, stepResults));
+            if (!e.fields.has("data")) e.fields.put("data", data);
             throw e;
         }
-        JSONObject data = shortcutData(name, stepResults);
         if (failed.length() > 0) data.put("failedSteps", failed);
         return data;
     }
@@ -1470,7 +1484,7 @@ public final class CommandExecutor {
     }
 
     /** Substitutes inside string values only, at any depth; keys and structure never change. */
-    private static Object substituteParams(Object node, Map<String, String> params)
+    static Object substituteParams(Object node, Map<String, String> params)
             throws Exception {
         if (node instanceof String) return ShortcutParams.substitute((String) node, params);
         if (node instanceof JSONArray) {
@@ -1629,6 +1643,78 @@ public final class CommandExecutor {
         }
         shortcutPrefs(context).edit().remove(name).apply();
         return new JSONObject().put("deleted", name);
+    }
+
+    private static JSONObject appSchemas(Context context, JSONObject cmd, int depth) throws Exception {
+        if (depth != 0) throw new Exception("App schema commands must be standalone");
+        SharedPreferences prefs = context.getSharedPreferences("app_schemas", Context.MODE_PRIVATE);
+        String name = cmd.getString("cmd");
+        if (name.equals("list_app_schemas") || name.equals("export_app_schemas")) {
+            JSONArray list = new JSONArray();
+            for (String key : new java.util.TreeSet<>(prefs.getAll().keySet()))
+                list.put(new JSONObject(prefs.getString(key, "{}")));
+            return new JSONObject().put("schemas", list);
+        }
+        if (name.equals("delete_app_schema")) {
+            String app = AppSchema.slug(cmd, "app");
+            if (!prefs.contains(app)) throw new Exception("Schema not found: " + app);
+            prefs.edit().remove(app).apply();
+            return new JSONObject().put("deleted", app);
+        }
+        if (name.equals("app_action")) {
+            cmd.put(HIDE_LABEL, true);
+            String app = AppSchema.slug(cmd, "app");
+            String stored = prefs.getString(app, null);
+            JSONObject schema = stored == null ? null : AppSchema.normalize(new JSONObject(stored));
+            JSONArray steps = AppSchema.plan(schema, cmd);
+            for (int i = 0; i < steps.length(); i++) {
+                JSONObject step = steps.getJSONObject(i);
+                if ("type_on_keyboard".equals(step.getString("cmd"))) {
+                    String keyboard = step.getString("name");
+                    if (!keyboardPrefs(context).contains(keyboard))
+                        throw new Exception("Keyboard not found: " + keyboard + ". Use save_keyboard first.");
+                }
+            }
+            JSONObject data = new JSONObject().put("app", app).put("action", AppSchema.action(cmd))
+                    .put("schemaVersion", schema.get("version")).put("updatedAt", schema.get("updatedAt"));
+            return runSteps(context, cmd, depth, app, steps, data);
+        }
+        boolean save = name.equals("save_app_schema");
+        JSONArray list;
+        if (save) {
+            JSONObject record = cmd.has("schema") ? cmd.getJSONObject("schema") : new JSONObject(cmd.toString());
+            if (!cmd.has("schema")) {
+                record.remove("cmd");
+                record.remove("id");
+            }
+            list = new JSONArray().put(record);
+        } else {
+            list = cmd.getJSONArray("schemas");
+        }
+        Map<String, JSONObject> records = AppSchema.prepare(list, save, nowIso(),
+                app -> new JSONObject(prefs.getString(app, "{}")).optInt("version"));
+        SharedPreferences.Editor edit = prefs.edit();
+        for (Map.Entry<String, JSONObject> entry : records.entrySet())
+            edit.putString(entry.getKey(), entry.getValue().toString());
+        edit.apply();
+        return save ? records.values().iterator().next() : new JSONObject()
+                .put("imported", records.size()).put("apps", new JSONArray(records.keySet()));
+    }
+
+    // Report execution without echoing labels, screenshots, URLs, typed text or media titles.
+    static JSONObject appStepResult(JSONObject result) throws Exception {
+        JSONObject summary = new JSONObject();
+        for (String key : new String[]{"cmd", "ok", "ms", "step", "code", "needsUser"})
+            if (result.has(key)) summary.put(key, result.get(key));
+        JSONObject data = result.optJSONObject("data");
+        if (data != null) {
+            JSONObject details = new JSONObject();
+            for (String key : new String[]{"via", "verified", "chars", "characters", "mismatch",
+                    "skippedCount", "submitted", "elapsedMs", "polls", "cursor", "keyboard"})
+                if (data.has(key)) details.put(key, data.get(key));
+            if (details.length() > 0) summary.put("data", details);
+        }
+        return summary;
     }
 
     // ---------- blind keyboards ----------

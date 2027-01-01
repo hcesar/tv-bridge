@@ -1,0 +1,14 @@
+{
+  "app": "prime",
+  "goToSearch": [{"cmd":"wait_for","package":"prime","screenStable":true,"timeoutMs":30000}],
+  "keyboard": {"type":"blindKeyboard","name":"prime-video"},
+  "openTitle": [
+    {"cmd":"wait_for","package":"prime"},
+    {"cmd":"key","key":"right"},
+    {"cmd":"key","key":"down"},
+    {"cmd":"key","key":"ok"}
+  ],
+  "play": [{"cmd":"wait_for","package":"prime"},{"cmd":"key","key":"ok"}],
+  "confirm": {"mediaPlaying":"prime","timeoutMs":30000},
+  "notes": "Xiaomi: empty tree, no IME or text key events. First run prime-busca separately, inspect screenshots and navigate manually to empty Search at the registered cursor. Register prime-video separately. Verify the result visually before openTitle (fixed path, ignores title) and included Play focus before play. Xiaomi moves and session check need TCL verification."
+}

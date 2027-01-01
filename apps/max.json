@@ -1,0 +1,11 @@
+{
+  "app": "max",
+  "goToSearch": [
+    {"cmd":"open_app","app":"max"},
+    {"cmd":"wait_for","package":"max","text":"Buscar"},
+    {"cmd":"click_text","text":"Buscar"}
+  ],
+  "keyboard": {"type":"inputText"},
+  "confirm": {"mediaPlaying":"max"},
+  "notes": "Max automation recognizes Buscar or Search in the tree. Portuguese example. Check language, home menu, field readiness and playback on this TV. The built-in Max shortcuts remain available."
+}

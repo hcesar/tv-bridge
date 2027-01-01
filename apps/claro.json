@@ -1,0 +1,6 @@
+{
+  "app": "claro",
+  "goToSearch": [{"cmd":"wait_for","minNodes":1}],
+  "keyboard": {"type":"treeKeyboard","keyEvents":false},
+  "notes": "Tree search with key events disabled. Start manually in Claro tv+ Search with the field focused. Inspect state and record the package and exact menu labels on the device before automating navigation. A populated tree cannot identify the app."
+}

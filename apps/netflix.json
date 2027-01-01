@@ -1,0 +1,6 @@
+{
+  "app": "netflix",
+  "goToSearch": [{"cmd":"wait_for","package":"netflix"}],
+  "keyboard": {"type":"blindKeyboard","name":"netflix"},
+  "notes": "Pending device proof. Screenshots blocked. The netflix layout came from a photo and is not bundled. Obtain a current photo, register and verify it first. Start manually on empty Search at the registered cursor. Package alone cannot establish that screen."
+}

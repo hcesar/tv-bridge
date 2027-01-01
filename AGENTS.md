@@ -52,13 +52,44 @@ Rules that will bite you if ignored:
 `pilot.py` in this repo is a reference client:
 `TVBRIDGE_URL=<pairing url> python3 pilot.py '{"cmd":"state"}'`.
 
-## Shortcuts first — learn once, replay forever
+## App schemas (1.20+)
+
+Check `{"cmd":"list_app_schemas"}` first and read the record's notes.
+Use `{"cmd":"import_app_schemas","schemas":[...]}` with reviewed [apps/](apps/)
+records or save your own. Missing schemas have no automatic default.
+Send one action at a time and verify the screen between commands.
+
+```json
+{"cmd":"app_action","app":"disney","action":"search","query":"Return of the Jedi"}
+{"cmd":"app_action","app":"disney","action":"open_title","title":"Return of the Jedi"}
+{"cmd":"app_action","app":"disney","action":"play"}
+```
+
+Other actions are `pause`, `resume` and `continueWatching` (requires a saved route).
+Media defaults require a session for that app. Check `state` for the right title.
+Never assume inclusion. Stop on `needs_user` or `aborted_by_user`.
+
+Learn the Search entry point once, verify the keyboard and learn how to open
+the actual result card. Save with `save_app_schema` and fields `app`, optional
+`package`, `goToSearch`, `keyboard`, `openTitle`, playback routes, `confirm`,
+`intents` and `notes`. Choose `inputText`, `treeKeyboard` (key events off) or a
+registered `blindKeyboard`. Inspect starting focus before every blind search.
+The Prime sample starts **after** the manual checks in `prime-busca`.
+Recheck the selected title and included Play control before each OK sequence.
+Netflix needs a photo and device verification. Claro requires manual Search setup.
+
+Use `export_app_schemas` to back up records and `delete_app_schema` with `app`
+to remove one. Limit records to 50 steps total and 16,384 characters.
+Keep schema commands outside shortcuts. See [README](README.md#app-schemas-120)
+for link forms, placeholders, step rules, confirmation and import limits.
+
+## Saved shortcuts
 
 The bridge stores **shortcuts** on the device: named sequences of
 primitive commands, with `{{param}}` placeholders.
 
 - `{"cmd":"list_shortcuts"}` — what is already learned (name,
-  description, steps). **Check this first.**
+  description, steps).
 - `{"cmd":"run_shortcut","name":"disney-search-play","params":{"query":"retorno de jedi"}}`
   — `{{query}}` is replaced only inside string values of the steps; quotes are
   safe. Params are strings, numbers or booleans; a missing one leaves the
@@ -103,7 +134,7 @@ streaming domains only, optional `app` to pin the package),
 (`back|home|up|down|left|right|ok|play_pause`, a digit `0`-`9`, or a digit
 string such as `1234`; see below), `volume`
 (`delta`/`level`), `media` (`play|pause|next|previous`, optional `package`), `wait` (`ms`),
-`wait_for`, `wait_for_text`, plus the shortcut commands above, the blind keyboard
+`wait_for`, `wait_for_text`, plus the app schema and shortcut commands above, the blind keyboard
 commands (`save_keyboard`, `list_keyboards`, `delete_keyboard`, `export_keyboards`,
 `import_keyboards`, `type_on_keyboard`) and the built-in
 `{"cmd":"shortcut","action":"search_play","app":"max","query":"..."}` /

@@ -1,0 +1,8 @@
+{
+  "app": "disney",
+  "goToSearch": {"url":"https://www.disneyplus.com/search","app":"disney"},
+  "keyboard": {"type":"inputText"},
+  "intents": [{"url":"https://www.disneyplus.com/search","app":"disney"}],
+  "confirm": {"mediaPlaying":"disney"},
+  "notes": "Known Disney+ search link and tree input. Verify focus, result card, localized play control and media session on this device. Default media play requires an existing session."
+}

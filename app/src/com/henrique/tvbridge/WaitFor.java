@@ -18,12 +18,34 @@ final class WaitFor {
     private final Group required;
     private final List<Group> alternatives = new ArrayList<>();
     private final long timeout, interval;
+    private boolean needsMedia;
+    private JSONArray sessions;
     private boolean needsFrame, needsTree, needsLabels;
     private byte[] initial, previous;
     private boolean changed, stable;
     private String failure, pkg, focus, normalizedFocus;
     private int count, polls;
     private final List<String> labels = new ArrayList<>();
+
+    // Strip the internal flags added by the step runner before WaitFor parses a step.
+    static JSONObject conditions(JSONObject step) throws Exception {
+        JSONObject out = new JSONObject();
+        for (Iterator<String> it = step.keys(); it.hasNext();) {
+            String key = it.next();
+            if (!Arrays.asList("expect", "retry", "onFail", "_inShortcut", "_hideFocusedLabel").contains(key))
+                out.put(key, step.get(key));
+        }
+        return out;
+    }
+
+    static boolean isPlaying(JSONArray sessions, String[] wanted) {
+        for (int i = 0; i < sessions.length(); i++) {
+            JSONObject session = sessions.optJSONObject(i);
+            if ("playing".equals(session.optString("state"))
+                    && Arrays.asList(wanted).contains(session.optString("package"))) return true;
+        }
+        return false;
+    }
 
     WaitFor(TvAccessibilityService svc, JSONObject cmd) throws Exception {
         this.svc = svc;
@@ -61,7 +83,7 @@ final class WaitFor {
 
     private final class Group {
         String text, absent, focused;
-        String[] packages;
+        String[] packages, playing;
         long minimum;
         boolean change, stability;
         final String description;
@@ -76,12 +98,16 @@ final class WaitFor {
                     case "cmd": case "id": case "timeoutMs": case "pollMs": case "any":
                         if (top) continue;
                         throw invalid(key + " is only allowed at the top level");
-                    case "text": case "textAbsent": case "focused": case "package":
+                    case "text": case "textAbsent": case "focused": case "package": case "mediaPlaying":
                         if (!(value instanceof String) || Gate.normalize((String) value).isEmpty())
                             throw invalid(key + " must be a non-empty string");
                         String raw = ((String) value).trim();
                         String needle = TvAccessibilityService.normalizeText(raw);
-                        if (key.equals("package")) {
+                        if (key.equals("mediaPlaying")) {
+                            needsMedia = true;
+                            playing = CommandExecutor.APPS.get(raw.toLowerCase(Locale.ROOT));
+                            if (playing == null) playing = new String[]{raw};
+                        } else if (key.equals("package")) {
                             packages = CommandExecutor.APPS.get(raw.toLowerCase(Locale.ROOT));
                             if (packages == null) packages = new String[]{raw};
                         } else if (key.equals("focused")) focused = needle;
@@ -112,6 +138,7 @@ final class WaitFor {
         boolean matches() {
             if (change && !changed || stability && !stable || count < minimum) return false;
             if (packages != null && !Arrays.asList(packages).contains(pkg)) return false;
+            if (playing != null && !isPlaying(sessions, playing)) return false;
             if (focused != null && !normalizedFocus.contains(focused)) return false;
             boolean found = text == null;
             for (String label : labels) {
@@ -142,6 +169,7 @@ final class WaitFor {
     }
 
     private void observe() {
+        if (needsMedia) sessions = CommandExecutor.mediaSessionsJson(svc);
         if (!needsTree) {
             pkg = svc.foregroundPackage();
             return;
