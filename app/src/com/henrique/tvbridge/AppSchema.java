@@ -13,6 +13,9 @@ import java.util.Map;
 
 /** Validates records and compiles one request into ordinary shortcut steps. */
 final class AppSchema {
+    private static final String[] ACTIONS = {
+            "search", "openTitle", "play", "pause", "resume", "continueWatching"
+    };
     private static final String[] ROUTES = {
             "goToSearch", "openTitle", "play", "pause", "resume", "continueWatching"
     };
@@ -165,7 +168,7 @@ final class AppSchema {
 
     static JSONObject normalize(JSONObject src) throws Exception {
         JSONObject out = fields(src, "app", "package", "keyboard", "goToSearch", "openTitle",
-                "play", "pause", "resume", "continueWatching", "confirm", "intents", "notes",
+                "play", "pause", "resume", "continueWatching", "confirm", "intents", "notes", "requiresAdb",
                 "version", "updatedAt");
         String app = slug(out, "app");
         out.put("app", app);
@@ -182,6 +185,20 @@ final class AppSchema {
                     "invalid version");
         }
         if (out.has("updatedAt")) java.time.Instant.parse(string(out, "updatedAt", 64));
+        if (out.has("requiresAdb")) {
+            require(out.opt("requiresAdb") instanceof JSONArray, "requiresAdb must be an array");
+            JSONArray actions = out.getJSONArray("requiresAdb");
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            JSONArray normalized = new JSONArray();
+            for (int i = 0; i < actions.length(); i++) {
+                Object raw = actions.get(i);
+                require(raw instanceof String, "requiresAdb entries must be action names");
+                String name = canonical((String) raw, ACTIONS);
+                require(seen.add(name), "duplicate requiresAdb action: " + name);
+                normalized.put(name);
+            }
+            out.put("requiresAdb", normalized);
+        }
         if (out.has("notes")) require(out.opt("notes") instanceof String
                 && out.optString("notes").length() <= 2000, "invalid notes");
         if (out.has("keyboard")) out.put("keyboard", keyboard(out.getJSONObject("keyboard")));
@@ -243,8 +260,18 @@ final class AppSchema {
     }
 
     static String action(JSONObject cmd) {
-        return canonical(string(cmd, "action", 32), "search", "openTitle", "play", "pause",
-                "resume", "continueWatching");
+        return canonical(string(cmd, "action", 32), ACTIONS);
+    }
+
+    static void checkAdb(JSONObject schema, JSONObject cmd, boolean paired) throws Exception {
+        if (paired || schema == null || !schema.has("requiresAdb")) return;
+        String requested = action(cmd);
+        JSONArray actions = schema.getJSONArray("requiresAdb");
+        for (int i = 0; i < actions.length(); i++) {
+            require(!requested.equals(actions.get(i)), "The " + schema.optString("app")
+                    + " schema declares requiresAdb for " + requested
+                    + ". Pair ADB or adjust the schema before running this action.");
+        }
     }
 
     /** Consumes a freshly loaded record. Substitute before adding literal keyboard input. */

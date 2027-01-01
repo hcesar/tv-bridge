@@ -119,6 +119,12 @@ Other actions are `pause`, `resume` and `continueWatching` (requires a saved rou
 Media defaults require a session for that app. Check `state` for the right title.
 Never assume inclusion. Stop on `needs_user` or `aborted_by_user`.
 
+Optional `"requiresAdb":["search","openTitle"]` lists distinct actions
+(`search`, `openTitle`, `play`, `pause`, `resume`, `continueWatching`).
+When `state` reports `adbPaired: false`, listed actions fail before any
+step. Pair ADB or adjust the schema. Only declare a requirement after
+testing on the device.
+
 Learn the Search entry point once, verify the keyboard and learn how to open
 the actual result card. Save with `save_app_schema` and fields `app`, optional
 `package`, `goToSearch`, `keyboard`, `openTitle`, playback routes, `confirm`,
@@ -253,13 +259,25 @@ search), missing key (nothing typed; re-register from a new screenshot). After a
 next call on the same open keyboard should pass `"cursor"` from it. No `retry` on
 `type_on_keyboard`. Details in README.md.
 
-D-pad (1.21+): check `via` after each arrow. The order is `globalAction`
-(Android 13+ where supported), `focus` (directional or initial), `geometric`,
-then `keyEvents` over paired ADB. Even an empty Max or Netflix tree on an
-Android 12 TCL can reach ADB. The closed keycode list includes up/down/left/right
-(19/20/21/22) and center (23). Standalone `key ok` uses only `globalAction` or
-`focusedClick`. If an arrow fails, check the ADB reason, such as
-`ADB is not paired (TV Bridge > Set up ADB auto-fix)`.
+Standalone D-pad arrows (1.23+) report ordered `attempts` and the successful
+route in `via`. The order is `globalAction` → `focus` (directional or initial)
+→ `geometric` → `accessibilityFocus` → `scrollAction` → `movementGranularity`
+→ `gestureSwipe` → `keyEvents` (optional paired ADB). Shortcuts, schema steps,
+blind keyboards and Prime grids skip the four probes between geometry and ADB.
+The probes require an observable change within about 500 ms. An empty tree
+can hide real movement, and an unrelated change can look like success.
+
+On TCL Android 12 (SDK 31), global D-pad actions and accessibility
+InputMethod `sendKeyEvent` require API 33 in stock Android. TV Bridge still
+tries global actions for vendor support. To test without ADB, check
+`state` for `adbPaired: false`. With permission at the Max profile picker,
+capture Renato highlighted, send `{"cmd":"key","key":"left"}` once and
+compare a fresh screenshot for Marcia. Record `attempts`, `via` or the
+error even if nothing moved. Verify visually before any further key.
+Repeat on Netflix from a known profile.
+
+Use `"routes":["gestureSwipe"]` to isolate the swipe on a standalone arrow.
+Standalone `key ok` still uses only `globalAction` or `focusedClick`.
 
 Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
 `{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is

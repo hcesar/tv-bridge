@@ -44,6 +44,26 @@ public class AppSchemaTest {
         reject(() -> Experiment.coordinate("1", 1080, true));
         reject(() -> Experiment.integer(0.5, "index", 0, 899));
         reject(() -> Experiment.integer(4294967296L, "durationMs", 1, 10000));
+        JSONObject gated = AppSchema.normalize(Examples.load("max").put("requires_adb",
+                new JSONArray().put("open_title").put("play")));
+        assert AppSchema.normalize(gated).getJSONArray("requiresAdb").get(0).equals("openTitle");
+        reject(() -> AppSchema.checkAdb(gated, request("max", "open_title"), false));
+        reject(() -> AppSchema.checkAdb(gated, request("max", "play"), false));
+        AppSchema.checkAdb(gated, request("max", "pause"), false);
+        AppSchema.checkAdb(gated, request("max", "play"), true);
+        for (Object bad : new Object[]{"play", new JSONArray().put(1),
+                new JSONArray().put("goToSearch"), new JSONArray().put("play").put("play"),
+                new JSONArray().put("open_title").put("openTitle")})
+            reject(() -> AppSchema.normalize(Examples.load("max").put("requiresAdb", bad)));
+
+        CommandExecutor.ArrowRoutes onlySwipe = new CommandExecutor.ArrowRoutes(
+                new JSONObject().put("routes", new JSONArray().put("gestureSwipe")));
+        assert !onlySwipe.attempt("focus") && onlySwipe.attempt("gestureSwipe");
+        assert !onlySwipe.attempt("keyEvents") && onlySwipe.attempts.length() == 1;
+        for (Object bad : new Object[]{"focus", new JSONArray(), new JSONArray().put("unknown"),
+                new JSONArray().put("focus").put("focus")})
+            reject(() -> new CommandExecutor.ArrowRoutes(new JSONObject().put("routes", bad)));
+
         reject(() -> AppSchema.plan(null, request("disney", "play")));
         reject(() -> plan("disney", "continue_watching"));
         reject(() -> plan("claro", "pause"));
@@ -101,6 +121,8 @@ public class AppSchemaTest {
         sessions.put(new JSONObject().put("package",prime[1]).put("state","playing"));
         assert WaitFor.isPlaying(sessions, prime);
         String now = "2027-01-01T01:02:03Z";
+        JSONObject restored = AppSchema.prepare(new JSONArray().put(gated), false, now, app -> 0).get("max");
+        assert restored.getJSONArray("requiresAdb").get(1).equals("play");
         JSONArray batch = new JSONArray().put(Examples.load("disney").put("version", 7)
                 .put("updated_at", "2026-01-01T00:00:00Z"));
         JSONObject saved = AppSchema.prepare(batch, true, now, app -> 2).get("disney");

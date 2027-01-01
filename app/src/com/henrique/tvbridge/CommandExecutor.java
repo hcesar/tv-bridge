@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.22";
+    public static final String VERSION = "1.23";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -352,6 +352,7 @@ public final class CommandExecutor {
         data.put("version", VERSION);
         data.put("package", "com.henrique.tvbridge");
         data.put("device", Build.MANUFACTURER + " " + Build.MODEL);
+        data.put("adbPaired", AdbFix.isPaired(context));
         data.put("androidSdk", Build.VERSION.SDK_INT);
         TvAccessibilityService svc = TvAccessibilityService.instance;
         data.put("accessibility", svc != null);
@@ -659,6 +660,10 @@ public final class CommandExecutor {
 
     /** What can be observed about the screen: the tree, the windows and the media state. */
     private static String signature(TvAccessibilityService svc) {
+        return signature(svc, false);
+    }
+
+    private static String signature(TvAccessibilityService svc, boolean includeAccessibilityFocus) {
         StringBuilder sb = new StringBuilder();
         sb.append(svc.foregroundPackage()).append(svc.windowsPublic().size());
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
@@ -671,6 +676,7 @@ public final class CommandExecutor {
                     .append(b.left).append(',').append(b.top).append(',').append(b.right)
                     .append(',').append(b.bottom).append(node.isFocused())
                     .append(node.isSelected()).append(node.isChecked()).append(node.isEnabled());
+            if (includeAccessibilityFocus) sb.append(node.isAccessibilityFocused());
         }
         JSONArray media = mediaSessionsJson(svc);
         for (int i = 0; i < media.length(); i++) {
@@ -900,6 +906,10 @@ public final class CommandExecutor {
     private static JSONObject key(JSONObject cmd) throws Exception {
         TvAccessibilityService svc = requireService();
         String keyName = cmd.optString("key", "").toLowerCase(Locale.ROOT);
+        boolean standaloneArrow = !cmd.optBoolean(IN_SHORTCUT) && keyName.matches("up|down|left|right");
+        if (cmd.has("routes") && !standaloneArrow)
+            throw new Exception("routes is only supported for standalone D-pad arrows");
+        ArrowRoutes routes = new ArrowRoutes(cmd);
         if (keyName.matches("[0-9]+")) return digits(svc, keyName);
         if (keyName.matches(TYPING_KEYS)) return typingKey(svc, keyName);
         boolean ok;
@@ -911,7 +921,7 @@ public final class CommandExecutor {
                 if (keyName.equals("ok") && cmd.optBoolean(IN_SHORTCUT)) {
                     refusePurchase(svc, svc.focusedNode());
                 }
-                via = dpad(svc, keyName);
+                via = dpad(svc, keyName, standaloneArrow, routes);
                 ok = true;
                 break;
             case "play_pause": return mediaKey(svc);
@@ -919,6 +929,7 @@ public final class CommandExecutor {
         }
         JSONObject data = new JSONObject().put("key", keyName).put("ok", ok);
         if (via != null) data.put("via", via);
+        if (standaloneArrow) data.put("attempts", routes.attempts);
         AccessibilityNodeInfo focused = svc.focusedNode();
         data.put("focusedLabel", focused == null ? JSONObject.NULL
                 : TvAccessibilityService.labelOfNode(focused));
@@ -1153,7 +1164,33 @@ public final class CommandExecutor {
         return null;
     }
 
-    private static String dpad(TvAccessibilityService svc, String key) throws Exception {
+    static final class ArrowRoutes {
+        private static final List<String> NAMES = Arrays.asList("globalAction", "focus", "geometric",
+                "accessibilityFocus", "scrollAction", "movementGranularity", "gestureSwipe", "keyEvents");
+        private final Set<String> filter = new HashSet<>();
+        final JSONArray attempts = new JSONArray();
+
+        ArrowRoutes(JSONObject cmd) throws Exception {
+            if (cmd == null || !cmd.has("routes")) return;
+            JSONArray list = cmd.optJSONArray("routes");
+            if (list == null || list.length() == 0)
+                throw new IllegalArgumentException("routes must be a nonempty array of D-pad route names");
+            for (int i = 0; i < list.length(); i++) {
+                Object name = list.get(i);
+                if (!NAMES.contains(name) || !filter.add((String) name))
+                    throw new IllegalArgumentException("Expected unique D-pad routes from " + NAMES);
+            }
+        }
+
+        boolean attempt(String name) {
+            if (!filter.isEmpty() && !filter.contains(name)) return false;
+            attempts.put(name);
+            return true;
+        }
+    }
+
+    private static String dpad(TvAccessibilityService svc, String key, boolean allowProbes,
+                               ArrowRoutes routes) throws Exception {
         int globalAction, focusDirection;
         switch (key) {
             case "up": globalAction = 16; focusDirection = android.view.View.FOCUS_UP; break;
@@ -1165,28 +1202,48 @@ public final class CommandExecutor {
         }
         // Ação global de D-pad é Android 13+, mas alguns fabricantes aceitam antes.
         // The global action codes map to DPAD_UP (19) .. DPAD_CENTER (23).
-        try (Abort.AutoCloseableKey own = Abort.ownKeys(globalAction + 3)) {
-            if (svc.performGlobalAction(globalAction)) return "globalAction";
+        if (routes.attempt("globalAction")) {
+            try (Abort.AutoCloseableKey own = Abort.ownKeys(globalAction + 3)) {
+                if (svc.performGlobalAction(globalAction)) return "globalAction";
+            }
         }
         if (focusDirection == -1) { // ok
             AccessibilityNodeInfo focused = svc.focusedNode();
             if (focused != null && svc.clickNodePublic(focused)) return "focusedClick";
             throw new Exception("key ok: global action failed and no focused node accepted the click");
         }
-        String via = moveFocus(svc, focusDirection);
+        String via = moveFocus(svc, focusDirection, routes);
         if (via != null) return via;
-        // TvTextScreen.press registers the injected key with Abort.ownKeys.
-        try (TextTyper.Keys keys = new TvTextScreen(svc).keys()) {
-            keys.press(false, globalAction + 3);
-            return "keyEvents";
-        } catch (TextTyper.KeyFailure e) {
-            throw new Exception("key " + key + " needs paired ADB for D-pad fallback: " + e.getMessage(), e);
+        if (allowProbes) {
+            via = probeArrow(svc, focusDirection, routes);
+            if (via != null) return via;
         }
+        Abort.check();
+        String reason = "";
+        if (routes.attempt("keyEvents")) {
+            // TvTextScreen.press registers the injected key with Abort.ownKeys.
+            try (TextTyper.Keys keys = new TvTextScreen(svc).keys()) {
+                keys.press(false, globalAction + 3);
+                return "keyEvents";
+            } catch (TextTyper.KeyFailure e) {
+                reason = " " + e.getMessage();
+            }
+        }
+        Abort.check();
+        throw new CommandError("dpad_failed", "key " + key
+                + ": no D-pad route moved focus on this TV (tried " + routes.attempts + ")."
+                + reason + " Check the screen with a screenshot or try paired ADB.",
+                new JSONObject().put("data", new JSONObject().put("attempts", routes.attempts)));
     }
 
-    private static String moveFocus(TvAccessibilityService svc, int focusDirection) {
+    private static String moveFocus(TvAccessibilityService svc, int focusDirection, ArrowRoutes routes) {
+        boolean search = routes.attempt("focus");
         AccessibilityNodeInfo focused = svc.focusedNode();
         if (focused == null) {
+            if (!search) {
+                routes.attempt("geometric"); // No origin for directional geometry.
+                return null;
+            }
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root == null) return null;
             List<AccessibilityNodeInfo> all = new ArrayList<>();
@@ -1198,24 +1255,39 @@ public final class CommandExecutor {
             }
             return null;
         }
-        AccessibilityNodeInfo next = focused.focusSearch(focusDirection);
+        AccessibilityNodeInfo next = search ? focused.focusSearch(focusDirection) : null;
         if (next != null && (next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 || next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))) {
             return "focus";
         }
-        // Fallback geométrico (Android 12/TCL: focusSearch volta nulo nos apps de TV):
-        // escolhe o focável visível mais alinhado na direção pedida e foca nele.
+        if (!routes.attempt("geometric")) return null;
+        AccessibilityNodeInfo best = directionalNode(svc, focused, focusDirection, false);
+        if (best == null) return null;
+        return (best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                || best.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))
+                ? "geometric" : null;
+    }
+
+    private static AccessibilityNodeInfo directionalNode(TvAccessibilityService svc,
+            AccessibilityNodeInfo focused, int focusDirection, boolean relaxed) {
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
         if (root == null) return null;
-        android.graphics.Rect fb = new android.graphics.Rect();
-        focused.getBoundsInScreen(fb);
+        Rect fb = new Rect();
+        if (focused != null) focused.getBoundsInScreen(fb);
+        if (relaxed && fb.isEmpty()) {
+            android.util.DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+            fb.set(0, 0, dm.widthPixels, dm.heightPixels);
+        }
         int fcx = fb.centerX(), fcy = fb.centerY();
         List<AccessibilityNodeInfo> all = new ArrayList<>();
         svc.collectPublic(root, all);
         AccessibilityNodeInfo best = null;
         double bestScore = Double.MAX_VALUE;
         for (AccessibilityNodeInfo node : all) {
-            if (node == focused || !node.isFocusable() || !node.isVisibleToUser()) continue;
+            if (node.equals(focused) || !node.isVisibleToUser()) continue;
+            if (!node.isFocusable() && !(relaxed && (node.isClickable()
+                    || !android.text.TextUtils.isEmpty(node.getText())
+                    || !android.text.TextUtils.isEmpty(node.getContentDescription())))) continue;
             android.graphics.Rect b = new android.graphics.Rect();
             node.getBoundsInScreen(b);
             if (b.width() <= 0 || b.height() <= 0) continue;
@@ -1232,10 +1304,90 @@ public final class CommandExecutor {
             double score = primary + perp * 2.5;
             if (score < bestScore) { bestScore = score; best = node; }
         }
-        if (best == null) return null;
-        return (best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                || best.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))
-                ? "geometric" : null;
+        return best;
+    }
+
+    /** A successful dispatch alone says nothing about whether the app responded. */
+    private static boolean probe(TvAccessibilityService svc, java.util.function.BooleanSupplier send)
+            throws Exception {
+        Abort.check();
+        String before = signature(svc, true);
+        AccessibilityNodeInfo focus = svc.focusedNode();
+        Abort.check();
+        if (!send.getAsBoolean()) return false;
+        long deadline = SystemClock.uptimeMillis() + 500;
+        do {
+            Abort.sleep(100);
+            if (!java.util.Objects.equals(focus, svc.focusedNode())
+                    || !before.equals(signature(svc, true))) return true;
+        } while (SystemClock.uptimeMillis() < deadline);
+        return false;
+    }
+
+    private static String probeArrow(TvAccessibilityService svc, int direction, ArrowRoutes routes)
+            throws Exception {
+        AccessibilityNodeInfo focus = svc.focusedNode();
+        if (routes.attempt("accessibilityFocus")) {
+            AccessibilityNodeInfo target = directionalNode(svc, focus, direction, true);
+            if (target != null && (probe(svc, () -> target.performAction(
+                    AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))
+                    || probe(svc, () -> target.performAction(AccessibilityNodeInfo.ACTION_FOCUS))))
+                return "accessibilityFocus";
+        }
+
+        boolean forward = direction == android.view.View.FOCUS_DOWN
+                || direction == android.view.View.FOCUS_RIGHT;
+        Set<AccessibilityNodeInfo> nodes = new LinkedHashSet<>();
+        for (AccessibilityNodeInfo n = focus; n != null && nodes.size() < 32; n = n.getParent()) {
+            if (!nodes.add(n)) break;
+        }
+        AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+        if (root != null) {
+            nodes.add(root);
+            List<AccessibilityNodeInfo> all = new ArrayList<>();
+            svc.collectPublic(root, all);
+            for (AccessibilityNodeInfo n : all)
+                if (n.isScrollable() && n.isVisibleToUser()) nodes.add(n);
+        }
+        // Each accepted-but-invisible probe waits ~500 ms: cap the tries so one
+        // arrow cannot stall for many seconds before the gesture/ADB routes.
+        if (routes.attempt("scrollAction")) {
+            int action = forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+            int tried = 0;
+            for (AccessibilityNodeInfo n : nodes) {
+                if (tried++ >= 6) break;
+                if (probe(svc, () -> n.performAction(action))) return "scrollAction";
+            }
+        }
+        int units = AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE
+                | AccessibilityNodeInfo.MOVEMENT_GRANULARITY_PAGE;
+        if (nodes.stream().anyMatch(n -> (n.getMovementGranularities() & units) != 0)
+                && routes.attempt("movementGranularity")) {
+            int action = forward ? AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY
+                    : AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY;
+            int tried = 0;
+            for (AccessibilityNodeInfo n : nodes) {
+                for (int unit : new int[]{AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE,
+                        AccessibilityNodeInfo.MOVEMENT_GRANULARITY_PAGE}) {
+                    if ((n.getMovementGranularities() & unit) == 0 || tried++ >= 6) continue;
+                    Bundle args = new Bundle();
+                    args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, unit);
+                    if (probe(svc, () -> n.performAction(action, args))) return "movementGranularity";
+                }
+            }
+        }
+        if (routes.attempt("gestureSwipe")) {
+            android.util.DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+            int x = dm.widthPixels / 2, y = dm.heightPixels / 2;
+            boolean horizontal = direction == android.view.View.FOCUS_LEFT
+                    || direction == android.view.View.FOCUS_RIGHT;
+            int delta = Math.round((horizontal ? dm.widthPixels : dm.heightPixels)
+                    * (forward ? -0.18f : 0.18f));
+            if (probe(svc, () -> svc.swipePublic(x, y, horizontal ? x + delta : x,
+                    horizontal ? y : y + delta, 120))) return "gestureSwipe";
+        }
+        return null;
     }
 
     private static JSONObject mediaKey(TvAccessibilityService svc) throws Exception {
@@ -1712,6 +1864,7 @@ public final class CommandExecutor {
             String app = AppSchema.slug(cmd, "app");
             String stored = prefs.getString(app, null);
             JSONObject schema = stored == null ? null : AppSchema.normalize(new JSONObject(stored));
+            AppSchema.checkAdb(schema, cmd, AdbFix.isPaired(context));
             JSONArray steps = AppSchema.plan(schema, cmd);
             for (int i = 0; i < steps.length(); i++) {
                 JSONObject step = steps.getJSONObject(i);
@@ -2078,7 +2231,7 @@ public final class CommandExecutor {
             Abort.check();
             String action = actions.get(i);
             try {
-                dpad(svc, action);
+                dpad(svc, action, false, new ArrowRoutes(null));
             } catch (Abort.Aborted e) {
                 throw e;
             } catch (Exception e) {

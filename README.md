@@ -197,6 +197,12 @@ Each line below is a separate command. Inspect results between actions.
   Request a separate screen read or screenshot for verification. Both
   `needs_user` and `aborted_by_user` always stop the run.
 
+Optional `"requiresAdb":["search","openTitle"]` lists distinct actions
+(`search`, `openTitle`, `play`, `pause`, `resume`, `continueWatching`).
+When `state` reports `adbPaired: false`, listed actions fail before any
+step. Pair ADB or adjust the schema. Only declare a requirement after
+testing on the device.
+
 Run `bash tools/test_schema.sh` for host tests with JDK 17, Android SDK 34
 and Python 3. They use lightweight JSON test containers and parse the sample
 files with Python. Storage and TV interaction still need device checks.
@@ -698,15 +704,30 @@ of up to 32 digits typed in order, for a channel number, PIN or search:
 `{"cmd":"key","key":"1234"}`. `play_pause` toggles; prefer
 [`media` `play` / `pause`](#media-and-playpause).
 
-Since 1.21, arrow results report the first successful route in `via`:
+Standalone D-pad arrows (1.23+) report ordered `attempts` and the successful
+route in `via`. The order is `globalAction` → `focus` (directional or initial)
+→ `geometric` → `accessibilityFocus` → `scrollAction` → `movementGranularity`
+→ `gestureSwipe` → `keyEvents` (optional paired ADB). Shortcuts, schema steps,
+blind keyboards and Prime grids skip the four probes between geometry and ADB.
+The probes require an observable change within about 500 ms. An empty tree
+can hide real movement, and an unrelated change can look like success.
 
-1. `globalAction` on Android 13+ or TVs that support it earlier.
-2. `focus` for directional focus search or initial focus on a visible focusable node.
-3. `geometric` for a nearby node in the requested direction when focus search fails.
-4. `keyEvents` for paired ADB if focus cannot move, even with no root or focusable
-   node. This covers empty Max and Netflix trees on Android 12 TCL TVs.
-   An error includes the ADB reason, such as
-   `ADB is not paired (TV Bridge > Set up ADB auto-fix)`.
+The probes try a visible focusable, clickable or labelled target, then
+scroll forward (down/right) or backward (up/left), move by line or page
+where supported, then swipe from the center in the opposite direction
+(18% of the screen dimension in 120 ms). To isolate a route, use
+`{"cmd":"key","key":"left","routes":["gestureSwipe"]}`. The optional
+filter takes unique arrow route names in a nonempty array. Execution
+keeps the order above.
+
+On TCL Android 12 (SDK 31), global D-pad actions and accessibility
+InputMethod `sendKeyEvent` require API 33 in stock Android. TV Bridge still
+tries global actions for vendor support. To test without ADB, check
+`state` for `adbPaired: false`. With permission at the Max profile picker,
+capture Renato highlighted, send `{"cmd":"key","key":"left"}` once and
+compare a fresh screenshot for Marcia. Record `attempts`, `via` or the
+error even if nothing moved. Verify visually before any further key.
+Repeat on Netflix from a known profile.
 
 `ok` reports `globalAction` or `focusedClick` (click or tap on the focused
 control). It fails if neither works. Verify the screen after each press.
