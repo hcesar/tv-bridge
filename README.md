@@ -23,7 +23,7 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   of the token.
 - The app connects *outbound* to the relay and long-polls for commands,
   so no port forwarding, VPN or Tailscale is needed.
-- Commands are a closed list (no shell, no arbitrary intents; typing by key
+- Commands are a closed list (no shell, no arbitrary intents; input by key
   events runs only `input` with listed key codes over ADB):
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
   (allowlisted streaming apps), `open_url` (allowlisted streaming
@@ -277,7 +277,8 @@ ADB key events, which are used only for text that has a key for every character.
    checks the focus landed, and presses a real `DPAD_CENTER` (global action on
    Android 13+, else the paired ADB; without either this step is skipped).
 4. **D-pad**: `key` arrows, checking `focusedLabel` after each press.
-5. **Geometric fallback**: built into the arrows when the app gives no focus order.
+5. **Geometric fallback**: built into the arrows when focus search fails. If focus cannot move,
+   the arrows try [paired ADB](#key-navigation-and-number-keys) last.
 6. **`click_xy`**: last. TV apps often ignore touch.
 
 Steps 2 and 3 run inside one click command; 4 to 6 are the caller's. The result
@@ -487,7 +488,8 @@ Android's `input` command through the TV's own `adbd` (`127.0.0.1:5555`). The
 command is built only from integer key codes of a closed list (`AdbClient.keyCommand`);
 no caller text reaches the shell, and the relay has no access to a shell.
 
-- Keys: `a`-`z`, `0`-`9`, space, `* # , . - = ; ' / @ +`, enter, delete;
+- The closed list includes D-pad up, down, left, right (19–22) and center (23).
+- Typing keys: `a`-`z`, `0`-`9`, space, `* # , . - = ; ' / @ +`, enter, delete;
   capitals and `! & ( ) ? : " _` with `input keycombination` (Android 12+). Where
   that is missing, letters go lowercase (`caseNotPreserved`) and those symbols are
   skipped.
@@ -646,7 +648,20 @@ of up to 32 digits typed in order, for a channel number, PIN or search:
 `{"cmd":"key","key":"1234"}`. `play_pause` toggles; prefer
 [`media` `play` / `pause`](#media-and-playpause).
 
-The result carries `via`: `focusedField`, `clipboardPaste`,
+Since 1.21, arrow results report the first successful route in `via`:
+
+1. `globalAction` on Android 13+ or TVs that support it earlier.
+2. `focus` for directional focus search or initial focus on a visible focusable node.
+3. `geometric` for a nearby node in the requested direction when focus search fails.
+4. `keyEvents` for paired ADB if focus cannot move, even with no root or focusable
+   node. This covers empty Max and Netflix trees on Android 12 TCL TVs.
+   An error includes the ADB reason, such as
+   `ADB is not paired (TV Bridge > Set up ADB auto-fix)`.
+
+`ok` reports `globalAction` or `focusedClick` (click or tap on the focused
+control). It fails if neither works. Verify the screen after each press.
+
+The digit result carries `via`: `focusedField`, `clipboardPaste`,
 `screenKeypad`, or several joined with `+`. A single digit also returns
 `key` and `focusedLabel` (only the class name if an editable field is
 focused). A sequence returns `digits` (how many were typed) instead: it

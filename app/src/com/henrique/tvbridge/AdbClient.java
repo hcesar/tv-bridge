@@ -91,11 +91,11 @@ final class AdbClient {
 
     /**
      * The closed list: unknown (does nothing, used as a probe), 0-9, *, #, a-z, comma,
-     * period, space, enter, delete, - = ; ' / @ +, move-to-end, and D-pad center (OK).
+     * period, space, enter, delete, - = ; ' / @ +, move-to-end, and D-pad arrows and center (19-23).
      */
     static boolean allowedKey(int code) {
         return code == 0 || (code >= 7 && code <= 18) || (code >= 29 && code <= 56)
-                || code == 23 || code == 62 || code == 66 || code == 67 || code == 69 || code == 70
+                || (code >= 19 && code <= 23) || code == 62 || code == 66 || code == 67 || code == 69 || code == 70
                 || (code >= 74 && code <= 77) || code == 81 || code == 123;
     }
 

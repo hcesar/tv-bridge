@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.20";
+    public static final String VERSION = "1.21";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -879,22 +879,22 @@ public final class CommandExecutor {
         if (keyName.matches("[0-9]+")) return digits(svc, keyName);
         if (keyName.matches(TYPING_KEYS)) return typingKey(svc, keyName);
         boolean ok;
+        String via = null;
         switch (keyName) {
             case "back": ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); break;
             case "home": ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME); break;
-            case "up": ok = dpad(svc, 16, android.view.View.FOCUS_UP); break;    // GLOBAL_ACTION_DPAD_UP
-            case "down": ok = dpad(svc, 17, android.view.View.FOCUS_DOWN); break;
-            case "left": ok = dpad(svc, 18, android.view.View.FOCUS_LEFT); break;
-            case "right": ok = dpad(svc, 19, android.view.View.FOCUS_RIGHT); break;
-            case "ok":
-                // Same rule as the click commands, whoever presses it from a shortcut.
-                if (cmd.optBoolean(IN_SHORTCUT)) refusePurchase(svc, svc.focusedNode());
-                ok = dpad(svc, 20, -1); // GLOBAL_ACTION_DPAD_CENTER
+            case "up": case "down": case "left": case "right": case "ok":
+                if (keyName.equals("ok") && cmd.optBoolean(IN_SHORTCUT)) {
+                    refusePurchase(svc, svc.focusedNode());
+                }
+                via = dpad(svc, keyName);
+                ok = true;
                 break;
             case "play_pause": return mediaKey(svc);
             default: throw new Exception("tecla desconhecida: " + keyName);
         }
         JSONObject data = new JSONObject().put("key", keyName).put("ok", ok);
+        if (via != null) data.put("via", via);
         AccessibilityNodeInfo focused = svc.focusedNode();
         data.put("focusedLabel", focused == null ? JSONObject.NULL
                 : TvAccessibilityService.labelOfNode(focused));
@@ -1129,39 +1129,60 @@ public final class CommandExecutor {
         return null;
     }
 
-    /** D-pad de verdade via ação global (Android 13+); antes, busca de foco direcional. */
-    private static boolean dpad(TvAccessibilityService svc, int globalAction, int focusDirection) {
+    private static String dpad(TvAccessibilityService svc, String key) throws Exception {
+        int globalAction, focusDirection;
+        switch (key) {
+            case "up": globalAction = 16; focusDirection = android.view.View.FOCUS_UP; break;
+            case "down": globalAction = 17; focusDirection = android.view.View.FOCUS_DOWN; break;
+            case "left": globalAction = 18; focusDirection = android.view.View.FOCUS_LEFT; break;
+            case "right": globalAction = 19; focusDirection = android.view.View.FOCUS_RIGHT; break;
+            case "ok": globalAction = 20; focusDirection = -1; break;
+            default: throw new Exception("Unknown D-pad key: " + key);
+        }
         // Ação global de D-pad é Android 13+, mas alguns fabricantes aceitam antes.
         // The global action codes map to DPAD_UP (19) .. DPAD_CENTER (23).
         try (Abort.AutoCloseableKey own = Abort.ownKeys(globalAction + 3)) {
-            if (svc.performGlobalAction(globalAction)) return true;
+            if (svc.performGlobalAction(globalAction)) return "globalAction";
         }
         if (focusDirection == -1) { // ok
             AccessibilityNodeInfo focused = svc.focusedNode();
-            return focused != null && svc.clickNodePublic(focused);
+            if (focused != null && svc.clickNodePublic(focused)) return "focusedClick";
+            throw new Exception("key ok: global action failed and no focused node accepted the click");
         }
+        String via = moveFocus(svc, focusDirection);
+        if (via != null) return via;
+        // TvTextScreen.press registers the injected key with Abort.ownKeys.
+        try (TextTyper.Keys keys = new TvTextScreen(svc).keys()) {
+            keys.press(false, globalAction + 3);
+            return "keyEvents";
+        } catch (TextTyper.KeyFailure e) {
+            throw new Exception("key " + key + " needs paired ADB for D-pad fallback: " + e.getMessage(), e);
+        }
+    }
+
+    private static String moveFocus(TvAccessibilityService svc, int focusDirection) {
         AccessibilityNodeInfo focused = svc.focusedNode();
         if (focused == null) {
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
-            if (root == null) return false;
+            if (root == null) return null;
             List<AccessibilityNodeInfo> all = new ArrayList<>();
             svc.collectPublic(root, all);
             for (AccessibilityNodeInfo node : all) {
                 if (node.isFocusable() && node.isVisibleToUser()) {
-                    return node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    return node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ? "focus" : null;
                 }
             }
-            return false;
+            return null;
         }
         AccessibilityNodeInfo next = focused.focusSearch(focusDirection);
         if (next != null && (next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 || next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))) {
-            return true;
+            return "focus";
         }
         // Fallback geométrico (Android 12/TCL: focusSearch volta nulo nos apps de TV):
         // escolhe o focável visível mais alinhado na direção pedida e foca nele.
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
-        if (root == null) return false;
+        if (root == null) return null;
         android.graphics.Rect fb = new android.graphics.Rect();
         focused.getBoundsInScreen(fb);
         int fcx = fb.centerX(), fcy = fb.centerY();
@@ -1187,9 +1208,10 @@ public final class CommandExecutor {
             double score = primary + perp * 2.5;
             if (score < bestScore) { bestScore = score; best = node; }
         }
-        if (best == null) return false;
-        return best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                || best.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+        if (best == null) return null;
+        return (best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                || best.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))
+                ? "geometric" : null;
     }
 
     private static JSONObject mediaKey(TvAccessibilityService svc) throws Exception {
@@ -2031,20 +2053,16 @@ public final class CommandExecutor {
         for (int i = 0; i < actions.size(); i++) {
             Abort.check();
             String action = actions.get(i);
-            boolean ok;
-            switch (action) {
-                case BlindKeyboard.UP: ok = dpad(svc, 16, android.view.View.FOCUS_UP); break;
-                case BlindKeyboard.DOWN: ok = dpad(svc, 17, android.view.View.FOCUS_DOWN); break;
-                case BlindKeyboard.LEFT: ok = dpad(svc, 18, android.view.View.FOCUS_LEFT); break;
-                case BlindKeyboard.RIGHT: ok = dpad(svc, 19, android.view.View.FOCUS_RIGHT); break;
-                default: ok = dpad(svc, 20, -1); break;
-            }
-            if (!ok) {
+            try {
+                dpad(svc, action);
+            } catch (Abort.Aborted e) {
+                throw e;
+            } catch (Exception e) {
                 throw new Exception("keyboard " + name + ": the TV refused '" + action
                         + "' after " + characters + " of " + plan.characters + " characters ("
                         + (cleared ? "" : "the clear key was not pressed yet; ")
                         + "presumed cursor row " + row + ", col " + col
-                        + "). Check with a screenshot, then retry with cursor set");
+                        + "). Check with a screenshot, then retry with cursor set. " + e.getMessage(), e);
             }
             if (action.equals(BlindKeyboard.OK)) {
                 // The first OK is "clear" when asked; later ones are characters (and enter).

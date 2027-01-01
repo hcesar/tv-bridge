@@ -145,6 +145,11 @@ public class AdbClientTest {
     // ---------- key events ----------
 
     private static void keyCommands() {
+        for (int code : new int[] {19, 20, 21, 22, 23}) {
+            check(AdbClient.allowedKey(code), "D-pad " + code);
+            check(AdbClient.keyCommand(false, code).equals("input keyevent " + code),
+                    "D-pad command " + code);
+        }
         check(AdbClient.keyCommand(false, 29, 62, 7).equals("input keyevent 29 62 7"), "keyevent");
         check(AdbClient.keyCommand(true, 29).equals("input keycombination 59 29"), "shift");
         for (int code = -5; code < 400; code++) {

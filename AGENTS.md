@@ -162,7 +162,7 @@ use `type_text`) and on password fields.
 To reach a control, in this order: deep link (`open_url`/`open_app`) →
 `click_text`/`click_focused` (they try `ACTION_CLICK`, then focus + a real OK;
 `via` says which worked) → `key` arrows, checking `focusedLabel` each press
-(with geometric fallback) → `click_xy` last.
+(with geometric and paired ADB fallbacks) → `click_xy` last.
 
 Do not guess what an app accepts: `{"cmd":"probe_intents","app":"prime"}` lists,
 without opening anything, whether it declares search, play-from-search and each
@@ -203,6 +203,14 @@ search), missing key (nothing typed; re-register from a new screenshot). After a
 next call on the same open keyboard should pass `"cursor"` from it. No `retry` on
 `type_on_keyboard`. Details in README.md.
 
+D-pad (1.21+): check `via` after each arrow. The order is `globalAction`
+(Android 13+ where supported), `focus` (directional or initial), `geometric`,
+then `keyEvents` over paired ADB. Even an empty Max or Netflix tree on an
+Android 12 TCL can reach ADB. The closed keycode list includes up/down/left/right
+(19/20/21/22) and center (23). Standalone `key ok` uses only `globalAction` or
+`focusedClick`. If an arrow fails, check the ADB reason, such as
+`ADB is not paired (TV Bridge > Set up ADB auto-fix)`.
+
 Number keys: `{"cmd":"key","key":"7"}` or a whole sequence at once,
 `{"cmd":"key","key":"1234"}` (string, max 32; prefer this for PINs). This is
 not KEYCODE injection: it writes into the focused editable field (pasting
@@ -221,7 +229,7 @@ Hard-won lessons:
   icon — some sidebars are not in the accessibility tree at all.
 - **TV apps ignore touch.** `click_xy`/gestures work on phones, not as
   the main route on TV. Click/focus nodes from the tree; D-pad `key`
-  commands fall back to geometric focus movement.
+  commands try geometric focus movement before paired ADB for arrows.
 - The search field itself matches the typed title — never click the
   editable field or the "N results found" announcement; click the
   result card.
