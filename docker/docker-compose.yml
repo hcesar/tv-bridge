@@ -1,0 +1,32 @@
+services:
+  tv-bridge-emulator:
+    platform: linux/amd64
+    build:
+      context: .
+      args:
+        API_LEVEL: ${API_LEVEL:-33}
+    init: true
+    stop_grace_period: 2m
+    ports:
+      - "127.0.0.1:5555:15555"
+    volumes:
+      - android-${API_LEVEL:-33}:/home/tv/.android
+      - apk-cache:/home/tv/cache
+    environment:
+      GPU: ${GPU:-swiftshader_indirect}
+      MEMORY_MB: ${MEMORY_MB:-2048}
+      SNAPSHOT: ${SNAPSHOT:-0}
+      BOOT_TIMEOUT: ${BOOT_TIMEOUT:-1800}
+      FORCE_UPDATE: ${FORCE_UPDATE:-0}
+      APK_PATH: ${APK_PATH:-}
+    healthcheck:
+      test: ["CMD", "entrypoint.sh", "health"]
+      interval: 30s
+      start_period: 30m
+      timeout: 10s
+      retries: 3
+
+volumes:
+  android-33:
+  android-31:
+  apk-cache:
