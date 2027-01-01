@@ -31,7 +31,7 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
   `probe_intents`, `type_keyboard`, `type_prime_grid`, `key`
   (back/home/D-pad/ok/play-pause and digits, see below), `volume`, `media`, `wait`,
   `wait_for`, `wait_for_text`, `swipe`, `set_text`, `type_on_keyboard`,
-  `app_action`, device management of app schemas, keyboards and saved **shortcuts** — sequences of primitive steps
+  `experiment` (diagnostics only), `app_action`, device management of app schemas, keyboards and saved **shortcuts** — sequences of primitive steps
   recorded on the device, e.g. "search Disney+ for *Return of the Jedi*
   and press play", replayable with one command.
 - Screen reading and clicking use an Android **AccessibilityService**;
@@ -73,6 +73,56 @@ retries too. `key` `play_pause` toggles: sending it twice undoes it.
 that app's session is used; without one the command fails instead of going to
 another app. Without `package`, the foreground app's session is preferred,
 then a playing one, then any.
+
+### Experiment 1.22+
+
+Use `experiment` only for diagnostics. Keep normal navigation on the usual
+commands. Send one standalone request and inspect the result before acting
+again. Shortcuts and app schemas reject it. No shell, intent, arbitrary
+keycode or numeric action is accepted. Stop on `needs_user` or
+`aborted_by_user`. Never activate a purchase or subscription.
+
+```text
+{"cmd":"experiment","op":"gesture","points":[[x,y],...],"durationMs":350,"continueStroke":false,"screenshot":false}
+{"cmd":"experiment","op":"perform_action","action":"CLICK","index":3}  // ou "text":"..." ou "bounds":[l,t,r,b]
+{"cmd":"experiment","op":"global_action","action":"BACK"}
+```
+
+- **gesture** takes 1–32 screen pixel pairs, or fractions in 0..1 with
+  `"normalized":true` (1 maps to the last pixel). One point taps or holds.
+  Multiple points trace a swipe or fling. `durationMs` is 1–10000, default 350.
+  `continueStroke:true` requires at least 2 ms and reserves the last millisecond
+  for a chained stationary release at the endpoint within this command.
+  Check `dispatched`, `completed`, `cancelled` and, when chained,
+  `continuationDispatched`. ROMs may refuse or cancel. The callback timeout
+  is duration plus 2500 ms. On timeout or continuation error, inspect the
+  screen before any further input. There is no automatic retry.
+- **perform_action** takes exactly one active-window selector. Use the zero-based
+  `i` from a fresh `read_screen` as `index`, exact `bounds`, or a case- and
+  accent-insensitive `text` substring of the label or description. As with
+  `click_text`, text skips editable fields and menu labels. Non-clickable nodes
+  are eligible. Multiple matches return an error with `data.candidates` indices.
+  The action runs directly on `data.target` and returns raw `performed`.
+  Actions are CLICK, LONG_CLICK, FOCUS, ACCESSIBILITY_FOCUS, CLEAR_ACCESSIBILITY_FOCUS,
+  SCROLL_FORWARD, SCROLL_BACKWARD, EXPAND, COLLAPSE, DISMISS, SELECT, CLEAR_SELECTION,
+  CLEAR_FOCUS, SET_SELECTION (integer UTF-16 offsets
+  `0 <= selectionStart <= selectionEnd <= text length`),
+  NEXT_AT_MOVEMENT_GRANULARITY and PREVIOUS_AT_MOVEMENT_GRANULARITY
+  (`movementGranularity` of CHARACTER, WORD, LINE, PARAGRAPH or PAGE),
+  NEXT_HTML_ELEMENT and PREVIOUS_HTML_ELEMENT (`htmlElement` such as H1).
+- **global_action** returns the Android `code` and raw `performed`, without
+  ADB or focus fallback. Names are BACK, HOME, RECENTS, NOTIFICATIONS,
+  QUICK_SETTINGS, POWER_DIALOG, TOGGLE_SPLIT_SCREEN, LOCK_SCREEN, TAKE_SCREENSHOT,
+  DISMISS_NOTIFICATION_SHADE, DPAD_UP (16), DPAD_DOWN (17), DPAD_LEFT (18),
+  DPAD_RIGHT (19) and DPAD_CENTER (20). D-pad support varies by ROM.
+  SDK 34 has no MENU or MEDIA_PLAY_PAUSE global constant.
+
+Check `data.op` and `data.after` (also returned as `screen`) for `package`,
+`focusedLabel`, `focusedBounds` and `nodeCount` (same traversal as
+`read_screen` with maxNodes 900 and depth limit 24). Sensitive labels are
+withheld. `ok:true` can accompany a raw false result. Any operation accepts
+`"screenshot":true` for `data.screenshot` with the usual screenshot options
+and JPEG limit of 460800 bytes. A capture error can follow an executed action.
 
 ### App schemas (1.20+)
 
@@ -297,13 +347,13 @@ Automation does not cross these on its own. The result is `ok: false`,
 | Where | Profile, PIN, login | Purchase screen |
 | --- | --- | --- |
 | Every click, `key ok`, typing and digit step of a shortcut, and the end of a shortcut; the built-in Max automation | blocked | blocked |
-| Standalone `click_text`, `click_focused`, `ensure_text`, `set_text`, `type_keyboard`, `type_prime_grid` | blocked unless `userConfirmed: true` | blocked |
+| Standalone `experiment`, `click_text`, `click_focused`, `ensure_text`, `set_text`, `type_keyboard`, `type_prime_grid` | blocked unless `userConfirmed: true` | blocked |
 | Standalone `click_xy`, `key` (OK, digits, letters), `type_text` | runs, result carries `needsUser` | runs, result carries `needsUser` |
 
 The last row is how a person drives the TV from TV Remote, so it is not
 blocked; an agent must still stop when it sees `needsUser`. Send
 `userConfirmed: true` only after the person answered (which profile, for
-example). Arrows, back, home, reads and waits are never blocked.
+example). Ordinary navigation arrows, back, home, reads and waits are never blocked.
 
 Buttons that buy, rent or subscribe ("Buy HD $9.99", "Alugar", "Assine para
 assistir", "Start free trial") are refused as the target of `click_text` and

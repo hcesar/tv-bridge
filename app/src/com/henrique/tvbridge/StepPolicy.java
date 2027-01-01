@@ -56,6 +56,7 @@ final class StepPolicy {
             throw new Exception("userConfirmed is not allowed inside a shortcut");
         }
         String cmd = step.optString("cmd");
+        if ("experiment".equals(cmd)) throw new Exception("experiment is a top-level command only");
         boolean typingKey = "key".equals(cmd) && step.optString("key").toLowerCase(Locale.ROOT)
                 .matches("[0-9]+|[a-z]|space|delete|enter");
         if (retry > 0 && (typingKey || "type_prime_grid".equals(cmd)

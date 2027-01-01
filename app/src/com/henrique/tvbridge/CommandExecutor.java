@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit;
  * ou {"ok":false,"error":"..."}.
  */
 public final class CommandExecutor {
-    public static final String VERSION = "1.21";
+    public static final String VERSION = "1.22";
 
     // Allowlist de apps que open_app pode abrir (nome -> pacotes, em ordem).
     static final Map<String, String[]> APPS = new LinkedHashMap<>();
@@ -75,7 +75,7 @@ public final class CommandExecutor {
     private static final Set<String> ACTING = new HashSet<>(Arrays.asList(
             "open_app", "open_url", "click_text", "click_xy", "swipe", "click_focused",
             "set_text", "type_keyboard", "type_text", "type_prime_grid", "ensure_text", "key", "media",
-            "shortcut", "run_shortcut", "app_action", "type_on_keyboard"));
+            "experiment", "shortcut", "run_shortcut", "app_action", "type_on_keyboard"));
 
     /**
      * Executa a lista em sequência. Depois do primeiro erro os demais voltam com
@@ -173,7 +173,15 @@ public final class CommandExecutor {
             }
             if (acts) Abort.check();
             warning = guard(cmd, depth);
-            JSONObject data = dispatch(context, cmd, depth);
+            JSONObject data;
+            if ("experiment".equals(name)) {
+                if (depth != 0) throw new Exception("experiment is a top-level command only");
+                data = new JSONObject().put("op", cmd.optString("op"));
+                result.put("data", data); // Keep raw outcomes even if capture fails.
+                Experiment.run(requireService(), cmd, data);
+            } else {
+                data = dispatch(context, cmd, depth);
+            }
             // Pressed while this command ran: say so instead of reporting success.
             if (acts) Abort.check();
             result.put("ok", true);
@@ -204,7 +212,12 @@ public final class CommandExecutor {
                 result.put("needsUser", CommandError.describe(warning, foreground()));
             }
             result.put("ms", SystemClock.uptimeMillis() - started);
-            result.put("screen", screenSummary(cmd));
+            JSONObject screen = screenSummary(cmd);
+            result.put("screen", screen);
+            if ("experiment".equals(name)) {
+                if (!result.has("data")) result.put("data", new JSONObject().put("op", cmd.optString("op")));
+                result.getJSONObject("data").put("after", screen);
+            }
         } catch (Exception ignored) {}
         RemotePilot.get(context).noteCommand(
                 name + " -> " + (result.optBoolean("ok") ? "ok" : "error"));
@@ -241,7 +254,7 @@ public final class CommandExecutor {
     private static Gate.Found guard(JSONObject cmd, int depth) throws Exception {
         String name = cmd.optString("cmd", "");
         String key = "key".equals(name) ? cmd.optString("key", "").toLowerCase(Locale.ROOT) : "";
-        boolean semantic = name.equals("click_text") || name.equals("click_focused")
+        boolean semantic = name.equals("experiment") || name.equals("click_text") || name.equals("click_focused")
                 || name.equals("ensure_text") || name.equals("set_text")
                 || name.equals("type_keyboard") || name.equals("type_prime_grid")
                 || name.equals("type_on_keyboard");
@@ -260,7 +273,7 @@ public final class CommandExecutor {
     }
 
     /** Refuses to activate a buy, rent or subscribe control. */
-    private static void refusePurchase(TvAccessibilityService svc, AccessibilityNodeInfo node)
+    static void refusePurchase(TvAccessibilityService svc, AccessibilityNodeInfo node)
             throws Exception {
         if (node == null) return;
         List<AccessibilityNodeInfo> subtree = new ArrayList<>();
@@ -371,6 +384,15 @@ public final class CommandExecutor {
             TvAccessibilityService svc = TvAccessibilityService.instance;
             summary.put("package", svc == null ? JSONObject.NULL : svc.foregroundPackage());
             AccessibilityNodeInfo focused = svc == null ? null : svc.focusedNode();
+            if ("experiment".equals(cmd.optString("cmd"))) {
+                AccessibilityNodeInfo root = svc == null ? null : svc.getRootInActiveWindow();
+                summary.put("nodeCount", walk(root, -1, 0, 900, 0, null));
+                if (!cmd.optBoolean(HIDE_LABEL)) {
+                    summary.put("focusedLabel", focused == null ? JSONObject.NULL : labelWithoutFieldText(focused));
+                    summary.put("focusedBounds", focused == null ? JSONObject.NULL : Experiment.bounds(focused));
+                }
+                return summary;
+            }
             String digits = typedDigits(cmd);
             if (digits.length() > 1 || cmd.optBoolean(HIDE_LABEL)) return summary;
             boolean typing = "ensure_text".equals(cmd.optString("cmd"))
@@ -395,8 +417,8 @@ public final class CommandExecutor {
         return key.matches("[0-9]+") ? key : "";
     }
 
-    private static String labelWithoutFieldText(AccessibilityNodeInfo node) {
-        return node.isEditable() ? String.valueOf(node.getClassName())
+    static String labelWithoutFieldText(AccessibilityNodeInfo node) {
+        return node.isEditable() || node.isPassword() ? String.valueOf(node.getClassName())
                 : TvAccessibilityService.labelOfNode(node);
     }
 
@@ -406,24 +428,26 @@ public final class CommandExecutor {
         if (root == null) throw new Exception("sem janela ativa");
         int maxNodes = Math.min(900, Math.max(10, cmd.optInt("maxNodes", 500)));
         JSONArray nodes = new JSONArray();
-        int[] counter = {0};
-        dumpJson(root, -1, 0, maxNodes, counter, nodes);
-        JSONObject data = new JSONObject();
-        data.put("package", String.valueOf(root.getPackageName()));
-        data.put("nodes", nodes);
-        data.put("nodeCount", counter[0]);
-        data.put("truncated", counter[0] >= maxNodes);
-        return data;
+        int count = walk(root, -1, 0, maxNodes, 0,
+                (node, index, parent, depth) -> nodes.put(nodeJson(node, index, parent, depth)));
+        return new JSONObject().put("package", String.valueOf(root.getPackageName()))
+                .put("nodes", nodes).put("nodeCount", count).put("truncated", count >= maxNodes);
     }
 
-    private static void dumpJson(AccessibilityNodeInfo node, int parent, int depth,
-                                 int maxNodes, int[] counter, JSONArray out) throws Exception {
-        if (node == null || counter[0] >= maxNodes || depth > 24) return;
-        int index = counter[0]++;
-        out.put(nodeJson(node, index, parent, depth));
-        for (int i = 0; i < node.getChildCount(); i++) {
-            dumpJson(node.getChild(i), index, depth + 1, maxNodes, counter, out);
+    interface Visitor {
+        void visit(AccessibilityNodeInfo node, int index, int parent, int depth) throws Exception;
+    }
+
+    // Single source of read_screen indices, including invisible and non-clickable nodes.
+    static int walk(AccessibilityNodeInfo node, int parent, int depth, int limit,
+                    int next, Visitor visitor) throws Exception {
+        if (node == null || next >= limit || depth > 24) return next;
+        int index = next++;
+        if (visitor != null) visitor.visit(node, index, parent, depth);
+        for (int i = 0; next < limit && i < node.getChildCount(); i++) {
+            next = walk(node.getChild(i), index, depth + 1, limit, next, visitor);
         }
+        return next;
     }
 
     static JSONObject nodeJson(AccessibilityNodeInfo node, int index, int parent, int depth)
@@ -727,7 +751,7 @@ public final class CommandExecutor {
     }
 
     /** The smallest visible control containing the point. */
-    private static AccessibilityNodeInfo nodeAt(TvAccessibilityService svc, int x, int y) {
+    static AccessibilityNodeInfo nodeAt(TvAccessibilityService svc, int x, int y) {
         AccessibilityNodeInfo root = svc.getRootInActiveWindow();
         if (root == null) return null;
         List<AccessibilityNodeInfo> all = new ArrayList<>();

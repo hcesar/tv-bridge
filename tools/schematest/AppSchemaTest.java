@@ -28,6 +28,22 @@ public class AppSchemaTest {
     }
 
     public static void main(String[] args) throws Exception {
+        reject(() -> StepPolicy.of(new JSONObject().put("cmd","experiment")));
+        assert Experiment.globalCode("DPAD_UP") == 16;
+        assert Experiment.globalCode("DPAD_CENTER") == 20;
+        reject(() -> Experiment.globalCode("21"));
+        reject(() -> Experiment.globalCode("MENU"));
+        assert Experiment.nodeCode("CLICK") == 16;
+        reject(() -> Experiment.nodeCode("SET_TEXT"));
+        reject(() -> Experiment.nodeCode("16"));
+        assert Experiment.coordinate(1, 1920, true) == 1919;
+        assert Experiment.coordinate(0, 1080, false) == 0;
+        reject(() -> Experiment.coordinate(1920, 1920, false));
+        reject(() -> Experiment.coordinate(-0.1, 1080, true));
+        reject(() -> Experiment.coordinate(Double.NaN, 1080, true));
+        reject(() -> Experiment.coordinate("1", 1080, true));
+        reject(() -> Experiment.integer(0.5, "index", 0, 899));
+        reject(() -> Experiment.integer(4294967296L, "durationMs", 1, 10000));
         reject(() -> AppSchema.plan(null, request("disney", "play")));
         reject(() -> plan("disney", "continue_watching"));
         reject(() -> plan("claro", "pause"));
@@ -57,7 +73,7 @@ public class AppSchemaTest {
         assert AppSchema.plan(AppSchema.normalize(custom),request("test","continueWatching")).length()==1;
         reject(() -> AppSchema.plan(AppSchema.normalize(custom), request("test","search")));
         for (String cmd : new String[]{"save_keyboard","delete_app_schema","import_shortcuts",
-                "run_shortcut","app_action","shell","open_app","key","media","wait_for"})
+                "experiment","run_shortcut","app_action","shell","open_app","key","media","wait_for"})
             reject(() -> AppSchema.normalize(route(new JSONObject().put("cmd",cmd))));
         for (String url : new String[]{"intent://x","https://max.com.example.org","file:///x"})
             reject(() -> AppSchema.normalize(route(new JSONObject().put("cmd","open_url").put("url",url))));
