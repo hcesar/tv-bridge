@@ -2,7 +2,7 @@
 //
 // A TV (app TV Bridge) gera roomId + token aleatórios e mostra
 // https://tvbridge.gamecenter-hc.workers.dev/r/<roomId>#<token> num QR.
-// O app registra só o SHA-256 do token aqui e faz long-poll de saída
+// O app registra só o SHA-256 do token aqui e faz consultas curtas de saída
 // (a TV está na LAN; ninguém precisa abrir porta). O controlador
 // (Pistache, com a URL que Henrique colar) posta comandos JSON com
 // Authorization: Bearer <token> e lê os resultados. Comandos e
@@ -15,6 +15,8 @@ const RESULT_TTL_MS = 10 * 60 * 1000;
 // Ids are single-use for as long as a result may be kept.
 const ID_TTL_MS = RESULT_TTL_MS;
 const MAX_SEEN_IDS = 1000;
+const LAST_SEEN_INTERVAL_MS = 15_000;
+const POLL_INTERVAL_MS = 3000;
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_COMMAND_BODY = 256 * 1024;
 const MAX_RESULT_BODY = 1536 * 1024;
@@ -53,13 +55,14 @@ export class Room {
   constructor(state) {
     this.state = state;
     this.removed = new Set();
-    this.pollWaiters = new Set();
+    this.nextEmptyPollAt = 0;
     this.resultWaiters = new Set();
   }
 
   async load() {
     if (!this.data) {
       this.data = (await this.state.storage.get("room")) || null;
+      this.savedLastSeen = this.data?.lastSeen ?? 0;
     }
     return this.data;
   }
@@ -80,11 +83,15 @@ export class Room {
       writes.push(this.state.storage.delete(keys.slice(i, i + 128)));
     }
     writes.push(this.state.storage.put("room", this.data));
-    if (!this.alarmAt || this.alarmAt <= Date.now()) {
-      this.alarmAt = Date.now() + 60 * 60 * 1000;
-      writes.push(this.state.storage.setAlarm(this.alarmAt));
-    }
+    // Schedule only actual expirations. Seen ids are pruned lazily on access.
+    let next = this.data.lastActivity + ROOM_TTL_MS;
+    for (const c of this.data.queue) next = Math.min(next, c.ts + (c.ttl ?? COMMAND_TTL_MS));
+    for (const r of Object.values(this.data.results)) next = Math.min(next, r.ts + RESULT_TTL_MS);
+    if (next !== this.alarmAt) writes.push(this.state.storage.setAlarm(next));
+    const lastSeen = this.data.lastSeen;
     await Promise.all(writes);
+    this.alarmAt = next;
+    this.savedLastSeen = lastSeen;
   }
 
   forget(id) {
@@ -98,7 +105,7 @@ export class Room {
     this.data.queue = this.data.queue.filter(c => now - c.ts < (c.ttl ?? COMMAND_TTL_MS));
     this.data.seen = (this.data.seen ?? []).filter(([, ts]) => now - ts < ID_TTL_MS);
     for (const [id, r] of Object.entries(this.data.results)) {
-      if (now - r.ts > RESULT_TTL_MS) this.forget(id);
+      if (now - r.ts >= RESULT_TTL_MS) this.forget(id);
     }
   }
 
@@ -106,7 +113,7 @@ export class Room {
     this.alarmAt = 0;
     const data = await this.load();
     if (!data) return;
-    if (Date.now() - data.lastActivity > ROOM_TTL_MS) {
+    if (Date.now() - data.lastActivity >= ROOM_TTL_MS) {
       await this.state.storage.deleteAll();
       this.data = null;
       return;
@@ -183,17 +190,20 @@ export class Room {
     data.lastActivity = Date.now();
 
     if (action === "poll" && request.method === "GET") {
-      // Aparelho: long-poll por comandos.
-      data.lastSeen = Date.now();
-      const wait = Math.min(25, Math.max(0, parseInt(url.searchParams.get("wait") || "25", 10) || 0));
-      if (data.queue.length === 0 && wait > 0) {
-        await this.waitFor(this.pollWaiters, wait * 1000);
-        await this.load();
-        this.prune();
+      // Ignore wait even for legacy TVs. A 429 triggers their 3 s error backoff.
+      const now = data.lastSeen = Date.now();
+      if (!data.queue.length) {
+        if (now < this.nextEmptyPollAt) {
+          return json({ ok: false, retryAfterMs: this.nextEmptyPollAt - now }, 429);
+        }
+        this.nextEmptyPollAt = now + POLL_INTERVAL_MS;
+        if (now - this.savedLastSeen >= LAST_SEEN_INTERVAL_MS) await this.save();
+        return json({ ok: true, commands: [], retryAfterMs: POLL_INTERVAL_MS });
       }
-      const commands = prioritized(this.data.queue.splice(0));
-      this.data.lastSeen = Date.now();
-      for (const entry of commands) entry.relayQueueMs = this.data.lastSeen - entry.ts;
+      // After dispatch the TV immediately polls again, even within the interval.
+      this.nextEmptyPollAt = 0;
+      const commands = prioritized(data.queue.splice(0));
+      for (const entry of commands) entry.relayQueueMs = now - entry.ts;
       await this.save();
       return json({ ok: true, commands });
     }
@@ -283,7 +293,6 @@ export class Room {
       data.queue.push(...fresh);
       data.seen = [...data.seen, ...fresh.map(e => [e.id, ts])].slice(-MAX_SEEN_IDS);
       await this.save();
-      this.wake(this.pollWaiters);
       return json({
         ok: true,
         canDiscard: true,
@@ -295,7 +304,7 @@ export class Room {
 
     if (action === "results" && request.method === "GET") {
       const ids = (url.searchParams.get("ids") || "").split(",").filter(Boolean);
-      const wait = Math.min(55, Math.max(0, parseInt(url.searchParams.get("wait") || "0", 10) || 0));
+      const wait = Math.min(10, Math.max(0, parseInt(url.searchParams.get("wait") || "0", 10) || 0));
       const deadline = Date.now() + wait * 1000;
       for (;;) {
         await this.load();

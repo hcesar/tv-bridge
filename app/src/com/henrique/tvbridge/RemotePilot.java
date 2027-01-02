@@ -22,7 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Remote control remota: a TV faz long-poll de saída para o relay
+ * Controle remoto: a TV faz consultas curtas de saída para o relay
  * (Cloudflare Worker + Durable Object). A URL com QR é
  * https://tvbridge.gamecenter-hc.workers.dev/r/<roomId>#<token>
  * O relay guarda só o SHA-256 do token; comandos/resultados expiram.
@@ -148,10 +148,15 @@ public final class RemotePilot {
                 status = "waiting for commands";
                 // Picks up an unblock done from outside (TV Remote or a computer).
                 AdbFix.kick(context);
-                JSONObject resp = httpJson("GET", "/r/" + roomId() + "/poll?wait=25", null, 35000);
+                JSONObject resp = httpJson("GET", "/r/" + roomId() + "/poll?wait=0", null, 35000);
                 lastPollOk = System.currentTimeMillis();
                 JSONArray commands = resp.optJSONArray("commands");
-                if (commands != null) dispatch(commands, Thread.currentThread());
+                if (commands == null || commands.length() == 0) {
+                    long delay = resp.optLong("retryAfterMs", 3000);
+                    sleepQuietly(delay > 0 ? Math.min(delay, 30000) : 3000);
+                } else {
+                    dispatch(commands, Thread.currentThread());
+                }
             } catch (Exception e) {
                 if (String.valueOf(e.getMessage()).contains("404"))
                     prefs.edit().putBoolean("registered", false).apply();

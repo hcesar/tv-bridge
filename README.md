@@ -13,7 +13,7 @@ the remote.
 ## How it works
 
 ```
-You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──long-poll──▶ TV Bridge app on the TV
+You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ◀──short polls── TV Bridge app on the TV
 ```
 
 - The app on the TV generates a random room id + token and shows them as
@@ -21,8 +21,11 @@ You / your AI assistant ──HTTPS──▶ Relay (Cloudflare Worker) ──lon
 - **That URL is a password.** Whoever has the full URL (including the
   part after `#`) can pilot the TV. The relay only stores a SHA-256 hash
   of the token.
-- The app connects *outbound* to the relay and long-polls for commands,
-  so no port forwarding, VPN or Tailscale is needed.
+- The app connects *outbound* to the relay and polls for commands with
+  `wait=0`. It waits for `retryAfterMs` (default 3 seconds) after an empty
+  response and polls again immediately after dispatching a batch.
+  No port forwarding, VPN or
+  Tailscale is needed.
 - Commands are a closed list (no shell, no arbitrary intents; input by key
   events runs only `input` with listed key codes over ADB):
   `state`, `read_screen`, `read_windows`, `screenshot`, `open_app`
@@ -1031,8 +1034,12 @@ must be installed fresh.
 
 ## Relay
 
-`relay/` is a Cloudflare Worker (one Durable Object per room, HTTP
-long-poll, logs off). Commands expire after 5 minutes, results after
+`relay/` is a Cloudflare Worker (one Durable Object per room, logs off).
+Device polls return immediately even if a client requests a wait. An early
+repeat with an empty queue gets HTTP 429 with the remaining `retryAfterMs`.
+Queued commands bypass this limit. Controllers can long-poll for results
+for up to 10 seconds per request and repeat for pending IDs.
+Commands expire after 5 minutes, results after
 10, and a room with no activity for 30 days is deleted — the app
 re-registers itself with the same URL when it comes back.
 
